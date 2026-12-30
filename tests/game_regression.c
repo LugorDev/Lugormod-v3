@@ -62,7 +62,7 @@ static char screens[MAX_CLIENTS][MAX_STRING_CHARS + 32];
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
 static char sourceConfig[MAX_SUB_BSP][MAX_QPATH];
-static int brushBinds, sourceWrites;
+static int brushBinds, sourceWrites, extendedBrushes;
 static dheader_t mapHeader;
 
 static int QDECL mockEngine(int call, ...) {
@@ -95,6 +95,10 @@ static int QDECL mockEngine(int call, ...) {
     case G_ERROR:
         fprintf(stderr, "Engine error: %s\n", va_arg(args, const char *));
         exit(2);
+    case G_CVAR_VARIABLE_INTEGER_VALUE:
+        CHECK(!strcmp(va_arg(args, const char *), "sv_lmdExtendedBrushes"));
+        va_end(args);
+        return extendedBrushes;
     case G_FS_FOPEN_FILE: {
         const char *path = va_arg(args, const char *);
         fileHandle_t *handle = va_arg(args, fileHandle_t *);
@@ -102,7 +106,9 @@ static int QDECL mockEngine(int call, ...) {
         if (mode == FS_READ) {
             int models = !strcmp(path, "maps/mp/base.bsp") ? 9 :
                 !strcmp(path, "maps/mp/library.bsp") ? 17 :
-                !strcmp(path, "maps/mp/large.bsp") ? 503 : 0;
+                !strcmp(path, "maps/mp/large.bsp") ? 503 :
+                !strcmp(path, "maps/mp/oversize.bsp") ? 513 :
+                !strcmp(path, "maps/hoth2.bsp") ? 125 : 0;
             *handle = models ? 2 : 0;
             mapHeader.ident = LittleLong(BSP_IDENT);
             mapHeader.version = LittleLong(BSP_VERSION);
@@ -133,7 +139,7 @@ static int QDECL mockEngine(int call, ...) {
     }
     case G_SET_CONFIGSTRING: {
         int slot = va_arg(args, int) - CS_BSP_MODELS;
-        CHECK(slot == 1);
+        CHECK(slot == 1 || slot == 2);
         Q_strncpyz(sourceConfig[slot], va_arg(args, const char *), MAX_QPATH);
         sourceWrites++;
         break;
@@ -141,8 +147,12 @@ static int QDECL mockEngine(int call, ...) {
     case G_SET_BRUSH_MODEL: {
         gentity_t *ent = va_arg(args, gentity_t *);
         const char *name = va_arg(args, const char *);
-        if (*name == '#') CHECK(!strcmp(name, "#mp/library"));
-        ent->s.modelindex = *name == '#' ? 9 : atoi(name + 1);
+        if (!strcmp(name, "#hoth2")) ent->s.modelindex = 512;
+        else if (!strcmp(name, "#mp/library")) ent->s.modelindex = 9;
+        else {
+            CHECK(*name == '*');
+            ent->s.modelindex = atoi(name + 1);
+        }
         brushBinds++;
         break;
     }
@@ -201,6 +211,15 @@ static void testStaticBrush(void) {
     ent.model = "*16";
     CHECK(G_BindStaticBrush(&ent, "mp/library") && ent.s.modelindex == 25);
     CHECK(sourceWrites == 1);
+    strcpy(sourceConfig[1], "#mp/large");
+    ent.model = "*86";
+    CHECK(!G_BindStaticBrush(&ent, "hoth2"));
+    extendedBrushes = 1;
+    CHECK(!G_BindStaticBrush(&ent, "mp/oversize"));
+    CHECK(G_BindStaticBrush(&ent, "hoth2") && ent.s.modelindex == 598);
+    CHECK(G_BindStaticBrush(&ent, "hoth2") && ent.s.modelindex == 598);
+    CHECK(sourceWrites == 2 && !strcmp(sourceConfig[2], "#hoth2"));
+    CHECK(!strcmp(ent.model, "*86"));
     VectorSet(ent.r.mins, 100, 200, 300);
     VectorSet(ent.r.maxs, 120, 240, 360);
     VectorSet(ent.s.origin, 10, 20, 30);

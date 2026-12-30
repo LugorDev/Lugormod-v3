@@ -2562,6 +2562,11 @@ const entityInfo_t func_static_info = {
   func_static_keys
 };
 
+// Separate from MAX_MODELS, which counts ordinary model configstrings.
+// OpenJK allows 512 inline models per BSP, including its world model.
+#define LMD_BRUSHES_PER_BSP 512
+#define LMD_LEGACY_BRUSH_LIMIT 510
+
 // The engine drops the entire server on a missing BSP or an invalid
 // inline model. Validate the map's model lump before either engine call.
 static int StaticBrushCount(const char *map) {
@@ -2616,7 +2621,7 @@ qboolean G_BindStaticBrush(gentity_t *ent, const char *source) {
 		return qfalse;
 	}
 	for (p = ent->model + 1; *p; ++p) {
-		if (*p < '0' || *p > '9' || index >= MAX_MODELS) {
+		if (*p < '0' || *p > '9' || index >= LMD_BRUSHES_PER_BSP) {
 			EntitySpawnError("Expected a brush number such as *3.");
 			return qfalse;
 		}
@@ -2631,8 +2636,8 @@ qboolean G_BindStaticBrush(gentity_t *ent, const char *source) {
 		EntitySpawnError(va("Invalid source brush. This BSP has %d inline brushes.", count - 1));
 		return qfalse;
 	}
-	if (index >= MAX_MODELS - 1) {
-		EntitySpawnError("Brush exceeds the engine inline model limit.");
+	if (count > LMD_BRUSHES_PER_BSP) {
+		EntitySpawnError("The source BSP exceeds the engine's per-map brush limit.");
 		return qfalse;
 	}
 	if (!Q_stricmp(source, level.rawmapname)) {
@@ -2640,7 +2645,7 @@ qboolean G_BindStaticBrush(gentity_t *ent, const char *source) {
 		return qtrue;
 	}
 
-	// All inline brushes share an index space. Slot 511 is BOX_MODEL_HANDLE.
+	// Configstring order determines the offset in the shared brush table.
 	total = StaticBrushCount(level.rawmapname);
 	if (!total) {
 		EntitySpawnError("Cannot read the current map's brush count.");
@@ -2657,14 +2662,20 @@ qboolean G_BindStaticBrush(gentity_t *ent, const char *source) {
 			break;
 		}
 		previous = StaticBrushCount(registered + 1);
-		if (!previous || previous >= MAX_MODELS) {
+		if (!previous || previous > LMD_BRUSHES_PER_BSP) {
 			EntitySpawnError("Cannot resolve an existing sub-BSP.");
 			return qfalse;
 		}
 		total += previous;
 	}
-	if (slot == MAX_SUB_BSP || total + count >= MAX_MODELS) {
-		EntitySpawnError("No room for this BSP in the map's inline model table.");
+	if (slot == MAX_SUB_BSP) {
+		EntitySpawnError("All 31 sub-BSP slots are occupied. Reuse an existing source map.");
+		return qfalse;
+	}
+	// Older engines reserve handles 510 and 511 for temporary collision shapes.
+	if (total + count > LMD_LEGACY_BRUSH_LIMIT &&
+		!trap_Cvar_VariableIntegerValue("sv_lmdExtendedBrushes")) {
+		EntitySpawnError("This placement needs the updated LugorDev OpenJK server engine.");
 		return qfalse;
 	}
 	base = trap_LoadBrushSource(ent, name);
