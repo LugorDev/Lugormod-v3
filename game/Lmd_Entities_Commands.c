@@ -655,7 +655,12 @@ void Cmd_Place_f (gentity_t *ent, int iArg){
 	Disp(ent, va("^3Entity spawned as number ^2%i^3.", spawn->s.number));
 
 
-	if(classname[0] != '*') {
+	if (arg[0] != '*' && !Q_stricmp(classname, "func_static") &&
+		Lmd_Entities_getSpawnstringKey(spawnData, "bspmodel", arg, sizeof(arg))) {
+		G_PositionStaticBrush(spawn, tr.plane.normal);
+		Lmd_Entities_setSpawnstringKey(spawnData, "origin", vtos2(spawn->s.origin));
+		trap_LinkEntity(spawn);
+	} else if (arg[0] != '*') {
 		if (spawn->r.contents) {
 			qboolean change = qfalse;
 

@@ -2,6 +2,7 @@
 //
 
 #include "g_local.h"
+#include "../qcommon/qfiles.h"
 
 #include "Lmd_EntityCore.h"
 #include "Lmd_Entities_Public.h"
@@ -2542,7 +2543,8 @@ const entityInfoData_t func_static_spawnflags[] = {
 };
 
 const entityInfoData_t func_static_keys[] = {
-  {"model", "The bmodel to use"},
+  {"model", "Brush number *N in the current map or the specified bspmodel."},
+  {"bspmodel", "Optional source map without maps/ or .bsp. Example: /place func_static 0 bspmodel,mp/ffa1,model,*3"},
   {"model2","A .md3 model to also draw"},
   {"model2scale","Precent of normal scale (on all x y z axii) to scale the model2"},
   {"color", "constantLight color"},
@@ -2560,16 +2562,155 @@ const entityInfo_t func_static_info = {
   func_static_keys
 };
 
-void SP_func_static( gentity_t *ent ) 
-{
+// The engine drops the entire server on a missing BSP or an invalid
+// inline model. Validate the map's model lump before either engine call.
+static int StaticBrushCount(const char *map) {
+	dheader_t header;
+	fileHandle_t file = 0;
+	char path[MAX_QPATH];
+	int length, offset, bytes;
 
-	//RoboPhred
-	if(!ent->model || ent->model[0] != '*') {
+	if (!map || !*map || strlen(map) + sizeof("maps/.bsp") > sizeof(path))
+		return 0;
+	Com_sprintf(path, sizeof(path), "maps/%s.bsp", map);
+	length = trap_FS_FOpenFile(path, &file, FS_READ);
+	if (!file)
+		return 0;
+	if (length < (int)sizeof(header)) {
+		trap_FS_FCloseFile(file);
+		return 0;
+	}
+	trap_FS_Read(&header, sizeof(header), file);
+	trap_FS_FCloseFile(file);
+	offset = LittleLong(header.lumps[LUMP_MODELS].fileofs);
+	bytes = LittleLong(header.lumps[LUMP_MODELS].filelen);
+	if (LittleLong(header.ident) != BSP_IDENT || LittleLong(header.version) != BSP_VERSION ||
+		offset < (int)sizeof(header) || offset > length || bytes <= 0 ||
+		bytes > length - offset || bytes % sizeof(dmodel_t))
+		return 0;
+	return bytes / sizeof(dmodel_t);
+}
+
+qboolean G_BindStaticBrush(gentity_t *ent, const char *source) {
+	char name[MAX_QPATH], registered[MAX_QPATH], brush[16];
+	const char *p;
+	int index = 0, count, total, slot, base;
+	if (!ent->model || ent->model[0] != '*') {
+		EntitySpawnError("func_static requires model,*N.");
+		return qfalse;
+	}
+	if (!source) {
+		trap_SetBrushModel(ent, ent->model);
+		return qtrue;
+	}
+	if (level.mBSPInstanceDepth) {
+		EntitySpawnError("Cannot load a brush source inside a misc_bsp.");
+		return qfalse;
+	}
+	for (p = source; *p; ++p) {
+		if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+			(*p >= '0' && *p <= '9') || *p == '_' || *p == '-' ||
+			(*p == '/' && p != source && p[1] && p[1] != '/'))
+			continue;
+		EntitySpawnError("Use a map name such as mp/ffa1, without maps/ or .bsp.");
+		return qfalse;
+	}
+	for (p = ent->model + 1; *p; ++p) {
+		if (*p < '0' || *p > '9' || index >= MAX_MODELS) {
+			EntitySpawnError("Expected a brush number such as *3.");
+			return qfalse;
+		}
+		index = index * 10 + (*p - '0');
+	}
+	count = StaticBrushCount(source);
+	if (!count) {
+		EntitySpawnError("Source BSP is missing or has an invalid model lump.");
+		return qfalse;
+	}
+	if (index < 1 || index >= count) {
+		EntitySpawnError(va("Invalid source brush. This BSP has %d inline brushes.", count - 1));
+		return qfalse;
+	}
+	if (index >= MAX_MODELS - 1) {
+		EntitySpawnError("Brush exceeds the engine inline model limit.");
+		return qfalse;
+	}
+	if (!Q_stricmp(source, level.rawmapname)) {
+		trap_SetBrushModel(ent, ent->model);
+		return qtrue;
+	}
+
+	// All inline brushes share an index space. Slot 511 is BOX_MODEL_HANDLE.
+	total = StaticBrushCount(level.rawmapname);
+	if (!total) {
+		EntitySpawnError("Cannot read the current map's brush count.");
+		return qfalse;
+	}
+	Com_sprintf(name, sizeof(name), "#%s", source);
+	for (slot = 1; slot < MAX_SUB_BSP; ++slot) {
+		int previous;
+		trap_GetConfigstring(CS_BSP_MODELS + slot, registered, sizeof(registered));
+		if (!registered[0])
+			break;
+		if (!Q_stricmp(registered, name)) {
+			Q_strncpyz(name, registered, sizeof(name));
+			break;
+		}
+		previous = StaticBrushCount(registered + 1);
+		if (!previous || previous >= MAX_MODELS) {
+			EntitySpawnError("Cannot resolve an existing sub-BSP.");
+			return qfalse;
+		}
+		total += previous;
+	}
+	if (slot == MAX_SUB_BSP || total + count >= MAX_MODELS) {
+		EntitySpawnError("No room for this BSP in the map's inline model table.");
+		return qfalse;
+	}
+	base = trap_LoadBrushSource(ent, name);
+	if (base != total) {
+		EntitySpawnError("Unexpected sub-BSP offset. Reload the map before placing this brush.");
+		return qfalse;
+	}
+	if (!registered[0])
+		G_BSPIndex(name);
+	Com_sprintf(brush, sizeof(brush), "*%d", base + index);
+	trap_SetBrushModel(ent, brush);
+	return qtrue;
+}
+
+// Source brushes often use map-space vertices thousands of units from
+// their pivot. Put the rotated bounds against the surface under the cursor.
+// Only /place does this. A saved origin is already the final brush pivot.
+void G_PositionStaticBrush(gentity_t *ent, const vec3_t normal) {
+	vec3_t axis[3], origin;
+	float radius = 0;
+	int i;
+	AnglesToAxis(ent->s.angles, axis);
+	VectorCopy(ent->s.origin, origin);
+	for (i = 0; i < 3; ++i) {
+		float center = (ent->r.mins[i] + ent->r.maxs[i]) * 0.5f;
+		float extent = (ent->r.maxs[i] - ent->r.mins[i]) * 0.5f;
+		VectorMA(origin, -center, axis[i], origin);
+		radius += extent * fabs(DotProduct(axis[i], normal));
+	}
+	VectorMA(origin, radius, normal, ent->s.origin);
+	VectorCopy(ent->s.origin, ent->pos1);
+	VectorCopy(ent->s.origin, ent->pos2);
+	G_SetOrigin(ent, ent->s.origin);
+}
+
+void SP_func_static( gentity_t *ent )
+{
+	char *source = NULL;
+	qboolean bound;
+	G_SpawnString("bspmodel", NULL, &source);
+	bound = G_BindStaticBrush(ent, source);
+	G_Free(source);
+	if (!bound) {
 		G_FreeEntity(ent);
 		return;
 	}
-
-	trap_SetBrushModel( ent, ent->model );
 
 	VectorCopy( ent->s.origin, ent->pos1 );
 	VectorCopy( ent->s.origin, ent->pos2 );
