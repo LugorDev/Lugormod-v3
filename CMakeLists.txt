@@ -108,6 +108,7 @@ game/Lmd_SpecialSkills.c
 game/Lmd_Entities_Commands.c
 game/Lmd_Entities_Core.c
 game/Lmd_Entities_Ents.c
+game/Lmd_ModelGeometry.c
 game/Lmd_Entities_Groups.c
 game/Lmd_Entities_Load.c
 game/Lmd_Entities_Logical.c

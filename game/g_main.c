@@ -5909,6 +5909,7 @@ ContinueThink:
 #ifdef _G_FRAME_PERFANAL
 	trap_PrecisionTimer_Start(&timer_GameChecks);
 #endif
+	Lmd_UpdateModelPrediction();
 	// see if it is time to do a tournement restart
 	CheckTournament();
 

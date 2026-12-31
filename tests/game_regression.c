@@ -1,6 +1,7 @@
 // Exercises real account parsing/serialization and target logic through a mock
 // engine syscall boundary. No server data or external files are read or written.
 #include "../game/g_local.h"
+#include "../game/Lmd_Professions.h"
 #include "../game/Lmd_Accounts_Core.h"
 #include "../game/Lmd_Accounts_CustomSkills.h"
 #include "../game/Lmd_Accounts_Stats.h"
@@ -64,6 +65,16 @@ static int QDECL mockEngine(int call, ...) {
     va_list args;
     va_start(args, call);
     switch (call) {
+    case G_LINKENTITY:
+    case G_UNLINKENTITY: {
+        gentity_t *ent = va_arg(args, gentity_t *);
+        ent->r.linked = call == G_LINKENTITY;
+        ent->s.solid = 0;
+        break;
+    }
+    case G_ICARUS_FREEENT:
+    case G_LOCATE_GAME_DATA:
+        break;
     case G_ARGV: {
         int index = va_arg(args, int);
         char *out = va_arg(args, char *);
@@ -130,11 +141,224 @@ static void shopInteract(gentity_t *shop, gentity_t *player) {
     SSkills_ShopOpen(shop, player);
 }
 
+#ifdef LMD_NEW_FORCEPOWERS
+#include "../game/Lmd_Force.h"
+static void testForceCastSnapshots(void) {
+    static gclient_t cl;
+    gentity_t ent = {0};
+    animation_t *previous = bgAllAnims[0].anims;
+    const int powers[] = {FP_RAGE, FP_PROTECT, FP_ABSORB, FP_TELEPATHY, FP_HEAL, FP_HEAL};
+    const int poses[] = {BOTH_FORCE_RAGE, BOTH_FORCE_PROTECT_FAST, BOTH_FORCE_ABSORB,
+                         BOTH_MINDTRICK1, BOTH_FORCEHEAL_QUICK, BOTH_FORCEHEAL_START};
+    bgAllAnims[0].anims = bgHumanoidAnimations;
+    ent.client = &cl;
+    ent.health = cl.ps.stats[STAT_HEALTH] = 100;
+    cl.ps.legsAnim = cl.ps.torsoAnim = BOTH_STAND1;
+    cl.ps.groundEntityNum = ENTITYNUM_WORLD;
+    for (int i = 0; i < 6; ++i) {
+        animation_t *a = &bgHumanoidAnimations[poses[i]];
+        animation_t saved = *a;
+        a->numFrames = 10;
+        a->frameLerp = 50;
+        cl.ps.fd.forcePowerLevel[FP_HEAL] = i == 5 ? FORCE_LEVEL_3 : FORCE_LEVEL_1;
+        Force_StartCastPose(&ent, powers[i]);
+        BG_PlayerStateToEntityState(&cl.ps, &ent.s, qfalse);
+        Force_ApplyCastPose(&ent);
+        CHECK(ent.s.legsAnim == poses[i] && ent.s.torsoAnim == poses[i]);
+        CHECK(cl.ps.stats[STAT_LMD_CAST_POSE] == poses[i]);
+        CHECK(cl.ps.legsAnim == BOTH_STAND1 && cl.ps.torsoAnim == BOTH_STAND1 && !cl.ps.legsTimer);
+        BG_PlayerStateToEntityStateExtraPolate(&cl.ps, &ent.s, 0, qfalse);
+        if (i % 2) ent.s.eFlags |= EF_FIRING;
+        else cl.Lmd.forceCastUntil = level.time;
+        Force_ApplyCastPose(&ent);
+        CHECK(!cl.Lmd.forceCastAnim && ent.s.legsAnim == BOTH_STAND1);
+        CHECK(cl.ps.stats[STAT_LMD_CAST_POSE] == 0);
+        *a = saved;
+    }
+    ent.s.torsoAnim = BOTH_FORCEGRIP_HOLD;
+    ent.s.forcePowersActive = 1 << FP_DRAIN;
+    Force_ApplyCastPose(&ent);
+    CHECK(ent.s.torsoAnim == BOTH_FORCE_DRAIN_HOLD);
+    CHECK(cl.ps.stats[STAT_LMD_CAST_POSE] == BOTH_FORCE_DRAIN_HOLD);
+    bgAllAnims[0].anims = previous;
+}
+#endif
+
+#include "../game/Lmd_ModelPrediction.h"
+#include "../qcommon/qfiles.h"
+
+// Two stacked, unnamed rectangular surfaces. No asset files or model names.
+static void testModelGeometry(void) {
+    struct {
+        md3Header_t header;
+        md3Frame_t frame;
+        md3Surface_t surface;
+        md3Triangle_t triangles[4];
+        md3XyzNormal_t verts[8];
+    } mesh = {0};
+    gentity_t prop = {0};
+    predictionTile_t tiles[PRED_TILES];
+    const int indices[4][3] = {{0,1,2},{0,2,3},{4,5,6},{4,6,7}};
+    mesh.header.ident = mesh.surface.ident = MD3_IDENT;
+    mesh.header.version = MD3_VERSION;
+    mesh.header.numFrames = mesh.surface.numFrames = 1;
+    mesh.header.numSurfaces = 1;
+    mesh.header.ofsSurfaces = sizeof(mesh.header) + sizeof(mesh.frame);
+    mesh.header.ofsEnd = sizeof(mesh);
+    mesh.surface.ofsEnd = sizeof(mesh) - mesh.header.ofsSurfaces;
+    mesh.surface.numTriangles = 4;
+    mesh.surface.numVerts = 8;
+    mesh.surface.ofsTriangles = sizeof(mesh.surface);
+    mesh.surface.ofsXyzNormals = sizeof(mesh.surface) + sizeof(mesh.triangles);
+    memcpy(mesh.triangles, indices, sizeof(indices));
+    for (int i=0; i<8; ++i) {
+        mesh.verts[i].xyz[0] = (i%4==0 || i%4==3 ? -1 : 1) * (i<4 ? 12 : 6) * 64;
+        mesh.verts[i].xyz[1] = (i%4<2 ? -1 : 1) * 16 * 64;
+        mesh.verts[i].xyz[2] = (i<4 ? 20 : 25) * 64;
+    }
+    for (int scale=5; scale<=10; ++scale) {
+        for (int yaw=0; yaw<=180; yaw+=90) {
+            int x = yaw==90 ? 16 : 12, y = yaw==90 ? 12 : 16;
+            prop.modelScale[0] = scale;
+            prop.s.angles[1] = yaw;
+            VectorSet(prop.r.mins,-x*scale,-y*scale,0);
+            VectorSet(prop.r.maxs,x*scale,y*scale,25*scale);
+            int n=Lmd_BuildModelGeometry(&prop,(byte *)&mesh,sizeof(mesh),tiles);
+            CHECK(n>0 && n<=PRED_TILES);
+            for (int step=0; step<=10; step+=10) {
+                float surface=-1;
+                for (int i=0; i<n; ++i) {
+                    int r=tiles[i].solid & 255;
+                    if (fabsf(tiles[i].center[yaw==90]-step*scale)>r ||
+                        fabsf(tiles[i].center[yaw!=90])>r) continue;
+                    float z=tiles[i].center[2]+(tiles[i].solid>>16)-32;
+                    if (z>surface) surface=z;
+                }
+                CHECK(surface == (step ? 20 : 25)*scale);
+            }
+        }
+    }
+    CHECK(!Lmd_BuildModelGeometry(&prop,(byte *)&mesh,sizeof(mesh)-1,tiles));
+    mesh.triangles[0].indexes[0]=8;
+    CHECK(!Lmd_BuildModelGeometry(&prop,(byte *)&mesh,sizeof(mesh),tiles));
+}
+
+static void testModelPrediction(void) {
+    predictionTile_t tiles[PRED_TILES];
+    vec3_t deskMin = {-25, -45, 0}, deskMax = {24, 47, 40};
+    int count = Lmd_ModelTiles(deskMin, deskMax, tiles);
+    CHECK(count == 4);
+    CHECK(tiles[0].center[1] == -21 && tiles[3].center[1] == 23);
+    CHECK(tiles[0].center[0] == -1 && tiles[1].center[0] == 0);
+    CHECK(tiles[0].solid == (24 | (20 << 8) | (52 << 16)));
+    for (int i = 0; i < count; ++i) {
+        int r = tiles[i].solid & 255;
+        for (int axis = 0; axis < 2; ++axis) {
+            CHECK(tiles[i].center[axis] - r >= deskMin[axis]);
+            CHECK(tiles[i].center[axis] + r <= deskMax[axis]);
+        }
+    }
+    VectorSet(deskMin, -47, -25, -20);
+    VectorSet(deskMax, 45, 24, 20);
+    CHECK(Lmd_ModelTiles(deskMin, deskMax, tiles) == 4);
+    CHECK(tiles[0].center[0] == -23 && tiles[1].center[0] == 21);
+    deskMax[0] = 900;
+    CHECK(Lmd_ModelTiles(deskMin, deskMax, tiles) == 0);
+    // Wide + tall props must split on all axes without emitting SOLID_BMODEL.
+    VectorSet(deskMin, -320, -292, 0);
+    VectorSet(deskMax, 320, 298, 637);
+    CHECK(Lmd_ModelTiles(deskMin, deskMax, tiles) == 8);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(tiles[i].solid != SOLID_BMODEL && (tiles[i].solid & 255) == 255);
+        CHECK(tiles[i].center[2] + (tiles[i].solid >> 16) - 32 <= 637);
+        CHECK(tiles[i].center[2] - ((tiles[i].solid >> 8) & 255) >= 0);
+    }
+    CHECK(tiles[0].center[2] + (tiles[0].solid >> 16) - 32 == 637);
+    CHECK(tiles[7].center[2] - ((tiles[7].solid >> 8) & 255) == 0);
+    VectorSet(deskMax, 190, 218, 478);
+    CHECK(Lmd_ModelTiles(deskMin, deskMax, tiles) == 2);
+    CHECK(tiles[0].solid != SOLID_BMODEL && tiles[1].solid != SOLID_BMODEL);
+}
+
+static void testPredictionPool(void) {
+    gclient_t client = {0};
+    gentity_t *desk = &g_entities[MAX_CLIENTS];
+    gentity_t *box = desk + 1;
+    level.maxclients = 1;
+    level.num_entities = MAX_CLIENTS + 1;
+    g_entities[0].inuse = qtrue;
+    g_entities[0].client = &client;
+    desk->s.number = MAX_CLIENTS;
+    desk->classname = "misc_model_breakable";
+    desk->inuse = desk->r.linked = desk->Lmd.predictModel = qtrue;
+    desk->r.contents = CONTENTS_SOLID;
+    desk->s.solid = 24 | (1 << 8) | (72 << 16);
+    VectorSet(desk->r.mins, -25, -45, 0);
+    VectorSet(desk->r.maxs, 24, 47, 40);
+    Lmd_UpdateModelPrediction();
+    CHECK(level.num_entities == MAX_CLIENTS + 5 && !desk->s.solid);
+    CHECK(box[0].r.linked && box[3].r.linked);
+    CHECK(!box->r.contents && box->s.solid && desk->r.contents == CONTENTS_SOLID);
+    CHECK(desk->r.mins[0] == -25 && desk->r.maxs[0] == 24);
+    client.ps.origin[0] = 24 + 256;
+    Lmd_UpdateModelPrediction();
+    CHECK(!box[0].r.linked && !box[3].r.linked);
+    CHECK(desk->s.solid == (24 | (1 << 8) | (72 << 16)));
+    client.ps.origin[0] = 24 + 255;
+    Lmd_UpdateModelPrediction();
+    CHECK(level.num_entities == MAX_CLIENTS + 5 && box[0].r.linked && box[3].r.linked);
+    desk->inuse = qfalse;
+    Lmd_UpdateModelPrediction();
+    CHECK(!box[0].r.linked && !box[3].r.linked);
+    // Seventeen four-tile desks fit sixteen complete sets. The last
+    // desk retains stock prediction until another set is released.
+    client.ps.origin[0] = 0;
+    desk->inuse = qtrue;
+    desk->s.solid = desk->Lmd.savedSolid;
+    desk->Lmd.savedSolid = 0;
+    level.num_entities = MAX_CLIENTS + 17;
+    for (int i = 1; i < 17; i++) {
+        desk[i] = *desk;
+        desk[i].s.number = MAX_CLIENTS + i;
+        desk[i].r.currentOrigin[0] = i * 10;
+    }
+    Lmd_UpdateModelPrediction();
+    CHECK(level.num_entities == MAX_CLIENTS + 17 + 64);
+    CHECK(!desk[15].s.solid && desk[16].s.solid);
+    desk->inuse = qfalse;
+    Lmd_UpdateModelPrediction();
+    CHECK(!desk[16].s.solid && level.num_entities == MAX_CLIENTS + 17 + 64);
+    memset(g_entities, 0, sizeof(gentity_t) * level.num_entities);
+    level.num_entities = level.maxclients = 0;
+}
+
 int main(void) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(reportException);
 #endif
     dllEntry(mockEngine);
+    testModelGeometry();
+    testModelPrediction();
+    testPredictionPool();
+#ifdef LMD_NEW_FORCEPOWERS
+    testForceCastSnapshots();
+#endif
+    playerState_t meleePlayer = {0};
+    entityState_t meleeState = {0};
+    meleePlayer.stats[STAT_HEALTH] = 100;
+    meleePlayer.stats[STAT_PROFESSION] = PROF_JEDI;
+    meleePlayer.weapon = WP_MELEE;
+    BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
+    CHECK(meleeState.eType == ET_PLAYER && meleeState.userInt3 == 1);
+    meleePlayer.weapon = WP_SABER;
+    BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 100, qfalse);
+    CHECK(meleeState.userInt3 == 0);
+    meleePlayer.weapon = WP_MELEE;
+    BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 200, qfalse);
+    CHECK(meleeState.userInt3 == 1);
+    meleePlayer.stats[STAT_PROFESSION] = PROF_MERC;
+    BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
+    CHECK(meleeState.userInt3 == 0);
     level.time = 1000;
     lmd_accBaseDays.integer = 100000;
     lmd_accMaxDays.integer = 0;

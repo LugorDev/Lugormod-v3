@@ -105,7 +105,9 @@ void FixBox(vec3_t mins, vec3_t maxs, vec3_t angles)
     int i, j;
     vec3_t corners[8];
 
-    AngleVectors(angles, sides[0], sides[1], sides[2]);
+    // Model-space +Y is the left axis. AngleVectors returns right and
+    // mirrors an asymmetric mesh when it is rotated.
+    AnglesToAxis(angles, sides);
     for (i = 0; i < 3; i++)
     {
         VectorCopy(sides[i], sides[i+3]);
@@ -146,9 +148,212 @@ entityInfoData_t hitbox_key_description = {
     "Mins/Maxs",
     "Hitbox data.  Both values are vectors containing the x, y, and z sizes from the model's origin.  Normally, the Mins data is negitive.  If no mins or maxs are specified, then a hitbox is automatically calculated to cover the entire model."
 };
+// The stock client decodes a square XY footprint. Tile the original box
+// with overlapping squares, leaving movement, touches and damage on the prop.
+#define PRED_POOL 64
+#define PRED_RANGE 256
+#include "Lmd_ModelPrediction.h"
+
+int Lmd_ModelTiles(const vec3_t mins, const vec3_t maxs, predictionTile_t *tiles)
+{
+    float w = maxs[0] - mins[0], h = maxs[1] - mins[1];
+    // A half-unit overhang is enough to start the next predicted move
+    // inside a solid. Use whole radii and anchor both outer rows to the
+    // actual faces, overlapping the boxes only on the inside.
+    float radius = floorf((w < h ? w : h) * 0.5f);
+    float extent = maxs[2] - mins[2], height;
+    int count, i, depth, nx, ny, nz, layerLimit;
+    if (radius > 255) radius = 255;
+    // 255/255/223 is reserved for inline BSP models.
+    layerLimit = radius == 255 ? 477 : 478;
+    if (!(radius >= 1 && extent >= 1 && extent <= PRED_TILES * layerLimit &&
+          w > 0 && h > 0 && w <= PRED_TILES * 2 * radius && h <= PRED_TILES * 2 * radius))
+        return 0;
+    nx = (int)ceilf(w / (2 * radius));
+    ny = (int)ceilf(h / (2 * radius));
+    nz = (int)ceilf(extent / layerLimit);
+    height = ceilf(extent / nz);
+    count = nx * ny * nz;
+    if (count > PRED_TILES) return 0;
+    depth = (int)height / 2;
+    if (depth < 1) depth = 1;
+    if (height - depth > 223) depth = (int)height - 223;
+    for (i = 0; i < count; i++) {
+        tiles[i].center[0] = mins[0] + radius +
+            (nx > 1 ? (w - 2 * radius) * (i % nx) / (nx - 1) : 0);
+        tiles[i].center[1] = mins[1] + radius +
+            (ny > 1 ? (h - 2 * radius) * ((i / nx) % ny) / (ny - 1) : 0);
+        // Anchor the top to the surface the player stands on.
+        tiles[i].center[2] = maxs[2] - height + depth -
+            (nz > 1 ? (extent - height) * (i / (nx * ny)) / (nz - 1) : 0);
+        tiles[i].solid = (int)radius | (depth << 8) | (((int)height - depth + 32) << 16);
+        if (tiles[i].solid == SOLID_BMODEL) return 0;
+    }
+    return count;
+}
+
+// Indexed by game entity slot. A recycled entity has geometryCount zero
+// until its own model has been sampled.
+static predictionTile_t modelGeometry[MAX_GENTITIES][PRED_TILES];
+
+// Only refine player movement against a stepped prop. A trace against the
+// original box is a broad-phase query. The synchronous retry sees the same
+// tiles as the client. Never change damage, use or builder traces.
+void Lmd_ModelMovementTrace(trace_t *result, const vec3_t start, const vec3_t mins,
+    const vec3_t maxs, const vec3_t end, int pass, int mask)
+{
+    gentity_t *prop, *boxes[PRED_TILES];
+    int i, contents, count;
+    trap_Trace(result, start, mins, maxs, end, pass, mask);
+    if (result->entityNum < MAX_CLIENTS || result->entityNum >= ENTITYNUM_MAX_NORMAL)
+        return;
+    prop = &g_entities[result->entityNum];
+    count = prop->Lmd.movementBoxCount;
+    if (!count || !prop->r.linked || !(prop->r.contents & CONTENTS_SOLID) ||
+        prop->s.solid || !prop->Lmd.savedSolid) return;
+    for (i = 0; i < count; ++i) {
+        boxes[i] = &g_entities[prop->Lmd.movementBoxes[i]];
+        if (!boxes[i]->inuse || !boxes[i]->r.linked || !boxes[i]->Lmd.predictionHelper ||
+            boxes[i]->genericValue1 != prop->s.number || boxes[i]->r.contents) return;
+    }
+    contents = prop->r.contents;
+    prop->r.contents = 0;
+    for (i = 0; i < count; ++i) boxes[i]->r.contents = CONTENTS_SOLID;
+    trap_Trace(result, start, mins, maxs, end, pass, mask);
+    for (i = 0; i < count; ++i) {
+        boxes[i]->r.contents = 0;
+        if (result->entityNum == boxes[i]->s.number)
+            result->entityNum = prop->s.number;
+    }
+    prop->r.contents = contents;
+}
+
+static float PredictionDistance(gentity_t *prop)
+{
+    int i, j;
+    float nearest = PRED_RANGE * PRED_RANGE;
+    for (i = 0; i < level.maxclients; i++) {
+        gentity_t *player = &g_entities[i];
+        float dist = 0;
+        if (!player->inuse || !player->client || (player->r.svFlags & SVF_BOT) ||
+            player->client->sess.sessionTeam == TEAM_SPECTATOR) continue;
+        for (j = 0; j < 3; j++) {
+            float x = player->client->ps.origin[j] - prop->r.currentOrigin[j];
+            float gap = x < prop->r.mins[j] ? prop->r.mins[j] - x :
+                (x > prop->r.maxs[j] ? x - prop->r.maxs[j] : 0);
+            dist += gap * gap;
+        }
+        if (dist < nearest) nearest = dist;
+    }
+    return nearest;
+}
+
+void Lmd_UpdateModelPrediction(void)
+{
+    gentity_t *pool[PRED_POOL], *nearby[PRED_POOL];
+    float distances[PRED_POOL];
+    int i, j, size = 0, used = 0, n = 0;
+    predictionTile_t tiles[PRED_TILES];
+    for (i = MAX_CLIENTS; i < level.num_entities; i++) {
+        gentity_t *e = &g_entities[i];
+        float d;
+        if (!e->inuse) continue;
+        if (e->Lmd.predictionHelper) {
+            if (size < PRED_POOL) pool[size++] = e;
+            continue;
+        }
+        if (!e->Lmd.predictModel) continue;
+        e->Lmd.movementBoxCount = 0;
+        // A relink already regenerates the normal packed solid.
+        if (e->Lmd.savedSolid && !e->s.solid && e->r.linked && (e->r.contents & CONTENTS_SOLID))
+            e->s.solid = e->Lmd.savedSolid;
+        e->Lmd.savedSolid = 0;
+        if (!e->r.linked || !(e->r.contents & CONTENTS_SOLID) || !e->s.solid ||
+            e->r.bmodel || e->s.pos.trType != TR_STATIONARY ||
+            (e->r.svFlags & (SVF_NOCLIENT | SVF_SINGLECLIENT | SVF_NOTSINGLECLIENT)) ||
+            (e->s.eFlags & EF_NODRAW)) continue;
+        d = PredictionDistance(e);
+        if (d >= PRED_RANGE * PRED_RANGE) continue;
+        for (j = n; j && distances[j-1] > d; j--) {
+            if (j < PRED_POOL) {
+                distances[j] = distances[j-1];
+                nearby[j] = nearby[j-1];
+            }
+        }
+        if (j == PRED_POOL) continue;
+        nearby[j] = e;
+        distances[j] = d;
+        if (n < PRED_POOL) n++;
+    }
+
+    for (i = 0; i < n; i++) {
+        gentity_t *e = nearby[i];
+        int stepped = e->Lmd.geometryCount;
+        if (stepped) memcpy(tiles, modelGeometry[e->s.number], stepped*sizeof(*tiles));
+        int count = stepped ? stepped : Lmd_ModelTiles(e->r.mins, e->r.maxs, tiles);
+        if (count == 1 && e->r.mins[0] == -(e->s.solid & 255) && e->r.mins[1] == e->r.mins[0] &&
+            e->r.maxs[0] == -e->r.mins[0] && e->r.maxs[1] == e->r.maxs[0] &&
+            e->r.mins[2] == -((e->s.solid >> 8) & 255) && e->r.maxs[2] == (e->s.solid >> 16) - 32) continue;
+        if (stepped && used + count > PRED_POOL) {
+            stepped = 0;
+            count = Lmd_ModelTiles(e->r.mins, e->r.maxs, tiles);
+        }
+        if (!count || used + count > PRED_POOL) continue;
+        while (size < used + count && level.num_entities < ENTITYNUM_MAX_NORMAL - 32) {
+            gentity_t *box = G_Spawn();
+            if (!box) break;
+            box->classname = "lmd_prediction_box";
+            box->Lmd.predictionHelper = qtrue;
+            box->s.eFlags |= EF_NODRAW;
+            box->r.contents = 0;
+            pool[size++] = box;
+        }
+        if (size < used + count) continue;
+        e->Lmd.movementBoxCount = stepped;
+        e->Lmd.savedSolid = e->s.solid;
+        e->s.solid = 0;
+        for (j = 0; j < count; j++) {
+            int k;
+            // Keep each tile on its previous number when distance ordering changes.
+            for (k = used; k < size; k++) {
+                if (pool[k]->genericValue1 == e->s.number && pool[k]->genericValue2 == j) {
+                    gentity_t *swap = pool[used];
+                    pool[used] = pool[k];
+                    pool[k] = swap;
+                    break;
+                }
+            }
+            gentity_t *box = pool[used++];
+            if (stepped) e->Lmd.movementBoxes[j] = box->s.number;
+            box->genericValue1 = e->s.number;
+            box->genericValue2 = j;
+            vec3_t pos;
+            int solid = tiles[j].solid;
+            int r = solid & 255;
+            VectorAdd(e->r.currentOrigin, tiles[j].center, pos);
+            if (box->r.linked && box->s.solid == solid && VectorCompare(pos, box->r.currentOrigin))
+                continue;
+            G_SetOrigin(box, pos);
+            VectorSet(box->r.mins, -r, -r, -((solid >> 8) & 255));
+            VectorSet(box->r.maxs, r, r, (solid >> 16) - 32);
+            trap_LinkEntity(box);
+            // Empty outside the movement retry so ordinary traces hit the prop.
+            box->s.solid = solid;
+        }
+    }
+    while (used < size) {
+        gentity_t *box = pool[used++];
+        if (box->r.linked) trap_UnlinkEntity(box);
+    }
+}
+
 qboolean SpawnEntModel(gentity_t* ent, qboolean isSolid, qboolean isAnimated)
 {
     qboolean hasModel = qfalse;
+    qboolean autoMin = qfalse, autoMax = qfalse;
+    ent->Lmd.predictModel = qfalse;
+    ent->Lmd.geometryCount = 0;
+    ent->Lmd.movementBoxCount = 0;
     ent->modelScale[1] = ent->modelScale[2] = ent->modelScale[0];
     ent->s.iModelScale = (short)(100 * ent->modelScale[0]);
     if (ent->model && ent->model[0])
@@ -182,12 +387,22 @@ qboolean SpawnEntModel(gentity_t* ent, qboolean isSolid, qboolean isAnimated)
                 }
                 else
                 {
-                    VectorSet(mins, 8, 8, 16);
-                    VectorSet(maxs, -8, -8, 0);
+                    VectorSet(mins, -8, -8, 0);
+                    VectorSet(maxs, 8, 8, 16);
                 }
 
-                G_SpawnVector("maxs", vtos2(maxs), ent->r.maxs);
-                G_SpawnVector("mins", vtos2(mins), ent->r.mins);
+                // Keep sub-unit MD3 precision until after modelscale. Explicit
+                // builder bounds remain in model units and are scaled as before.
+                qboolean scaled = isSolid && ent->modelScale[0] > 4 && ent->modelScale[0] <= 10.23f;
+                if (!G_SpawnVector("maxs", vtos2(maxs), ent->r.maxs) && scaled) {
+                    VectorCopy(maxs, ent->r.maxs);
+                    autoMax = qtrue;
+                }
+                if (!G_SpawnVector("mins", vtos2(mins), ent->r.mins) && scaled) {
+                    VectorCopy(mins, ent->r.mins);
+                    autoMin = qtrue;
+                }
+                ent->Lmd.predictModel = isSolid ? qtrue : qfalse;
                 if (isAnimated && (model_frames[ent->s.modelindex] > 1))
                 {
                     ent->genericValue4 = model_frames[ent->s.modelindex];
@@ -202,6 +417,21 @@ qboolean SpawnEntModel(gentity_t* ent, qboolean isSolid, qboolean isAnimated)
     {
         VectorScale(ent->r.mins, ent->modelScale[0], ent->r.mins);
         VectorScale(ent->r.maxs, ent->modelScale[0], ent->r.maxs);
+    }
+    if (autoMin || autoMax) {
+        for (int i = 0; i < 3; ++i) {
+            if (autoMin) ent->r.mins[i] = roundf(ent->r.mins[i]);
+            if (autoMax) ent->r.maxs[i] = roundf(ent->r.maxs[i]);
+        }
+        if (autoMin && autoMax && !isAnimated && ent->s.modelindex > 0 &&
+            ent->s.number >= MAX_CLIENTS && ent->s.number < ENTITYNUM_MAX_NORMAL) {
+            // Even short sides fit in one row of integer-radius boxes.
+            int axis = ent->r.maxs[0]-ent->r.mins[0] < ent->r.maxs[1]-ent->r.mins[1] ? 0 : 1;
+            float width = ent->r.maxs[axis]-ent->r.mins[axis];
+            if (width > 3 && width < 510 && fmodf(width,2) == 1)
+                ent->r.maxs[axis] -= 1;
+            ent->Lmd.geometryCount = Lmd_ReadModelGeometry(ent,modelGeometry[ent->s.number]);
+        }
     }
     if (isSolid && !VectorCompare(vec3_origin, ent->r.mins) && !VectorCompare(vec3_origin, ent->r.maxs))
     {

@@ -376,6 +376,11 @@ struct gentity_s {
 		int sideAcc;
 		char * crosshairText;
 		int crosshairTextRange;
+		qboolean predictModel, predictionHelper;
+		int savedSolid;
+		int geometryCount;
+		int movementBoxCount;
+		short movementBoxes[8];
 		int weaponToss;
 	}Lmd;
 	//RoboPhred
