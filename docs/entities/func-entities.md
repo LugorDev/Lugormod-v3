@@ -140,35 +140,7 @@ lip - How high to rest above from a brush default 8
 ```
 
 ## func_static **
-
-Place a brush from another map by pairing its local model number with
-`bspmodel`. For example, aim at a floor and run
-
-```
-/place func_static 0 bspmodel,t2_rogue,model,*38
-/place func_static 8 bspmodel,mp/ffa1,model,*1,angles,0 90 0
-```
-
-The server registers the source BSP on first use. Only the chosen brush
-spawns. The source world, its other entities and its scripts stay out of the
-level. A door brush used this way is static. Trigger-only brushes may have
-no visible surfaces. The number after `func_static` is the distance from the
-surface to the rotated brush bounds. Use `*` instead of a distance and supply
-`origin` to position the original pivot explicitly.
-
-Save and reload normally. The saved source and local brush number remain
-independent of the order in which maps register. Omit `bspmodel` for the
-existing map-relative behavior.
-
-Both server and players need the source map. Use the updated LMD_EJK cgame
-for live placement. Older clients only register additional BSPs during level
-load and may disconnect if they encounter a new brush before reconnecting.
-For mixed clients, load the saved layout before players join.
-
-Each unique source reserves all its inline model slots until the level changes.
-The base map and all sources together can use up to 511 slots including their
-world models, with at most 31 additional BSPs. These limits are independent
-of the snapshot entity limit. Brush zero is the world and cannot be selected.
+equivalent to misc_model_breakable for bmodels
 
 ### Spawnflags:
 
@@ -187,7 +159,6 @@ of the snapshot entity limit. Brush zero is the world and cannot be selected.
 ```
 target - what to fire at when used
 model - bmodel to draw
-bspmodel - optional source map name without maps/ or .bsp
 color - add this before light key for the light key to work properly it does a RGB value so ",color,1 0 0" for a red light
 light - radius of light, color key must be set first in your spawnstring for it to work
 ```

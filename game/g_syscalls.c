@@ -270,13 +270,6 @@ void trap_SetServerCull(float cullDistance)
 	syscall(G_SET_SERVER_CULL, PASSFLOAT(cullDistance));
 }
 
-// Ask the engine for a sub-BSP base without creating an auto-target for
-// its world model. The caller binds the selected brush before linking ent.
-int trap_LoadBrushSource(gentity_t *ent, const char *name) {
-	syscall(G_SET_BRUSH_MODEL, ent, name);
-	return ent->s.modelindex;
-}
-
 void trap_SetBrushModel( gentity_t *ent, const char *name ) {
 #ifdef DEBUG_SYSCALLS
 	Com_Printf("Called "__FUNCTION__"\n");
