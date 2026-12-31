@@ -5962,15 +5962,6 @@ static qboolean PM_CanStand() {
 	vec3_t maxs;
 	vec3_t end;
 
-	/* Original basejka way.  Bevel exploit is caused by this not finding bevels.
-
-	VectorCopy(pm->maxs, maxs);
-	maxs[2] = pm->ps->standheight;
-	pm->trace (&trace, pm->ps->origin, pm->mins, maxs, pm->ps->origin, pm->ps->clientNum, pm->tracemask );
-	if (trace.allsolid && trace.fraction < 1.0f)
-	return qfalse;
-	*/
-
 	//Bevels are caught by linear traces, so trace the lower half of the bounding box up to the stand height.
 	VectorCopy(pm->ps->origin, end);
 	VectorCopy(pm->maxs, maxs);
@@ -5980,7 +5971,12 @@ static qboolean PM_CanStand() {
 	if (trace.allsolid || trace.fraction < 1.0f)
 		return qfalse;
 
-	return qtrue;
+	// Rotated inline models transform the sweep path but leave its box
+	// axis-aligned. Check the hull movement will actually use before standing.
+	maxs[2] = pm->ps->standheight;
+	pm->trace(&trace, pm->ps->origin, pm->mins, maxs, pm->ps->origin,
+		pm->ps->clientNum, pm->tracemask);
+	return (qboolean)(!trace.startsolid && !trace.allsolid && trace.fraction >= 1.0f);
 }
 static qboolean PM_CheckDuck (void)
 {
