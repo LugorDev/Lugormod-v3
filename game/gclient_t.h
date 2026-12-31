@@ -623,6 +623,7 @@ struct gclient_s {
 		} crosshairText;
 
 		int crosshairEntNum;
+		int forceCastAnim, forceCastUntil;
 		unsigned int grabbing;
 		qboolean lockSaber;
 		int canPickUpWeapons;

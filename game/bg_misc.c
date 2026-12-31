@@ -8,6 +8,7 @@
 
 #ifdef QAGAME
 #include "g_local.h"
+#include "Lmd_Professions.h"
 #endif
 
 #ifdef UI_EXPORTS
@@ -3284,6 +3285,12 @@ void BG_PlayerStateToEntityState( playerState_t *ps, entityState_t *s, qboolean 
 	s->otherEntityNum2 = ps->emplacedIndex;
 
 	s->saberHolstered = ps->saberHolstered;
+#ifdef QAGAME
+	// Other clients do not receive the player's profession stats. Use the
+	// existing one-bit entity field, independent of playerState.userInt3.
+	if (s->eType == ET_PLAYER)
+		s->userInt3 = (ps->stats[STAT_PROFESSION] == PROF_JEDI && ps->weapon == WP_MELEE);
+#endif
 
 	if (ps->genericEnemyIndex != -1)
 	{
@@ -3439,6 +3446,12 @@ void BG_PlayerStateToEntityStateExtraPolate( playerState_t *ps, entityState_t *s
 	s->otherEntityNum2 = ps->emplacedIndex;
 
 	s->saberHolstered = ps->saberHolstered;
+#ifdef QAGAME
+	// Other clients do not receive the player's profession stats. Use the
+	// existing one-bit entity field, independent of playerState.userInt3.
+	if (s->eType == ET_PLAYER)
+		s->userInt3 = (ps->stats[STAT_PROFESSION] == PROF_JEDI && ps->weapon == WP_MELEE);
+#endif
 
 	if (ps->genericEnemyIndex != -1)
 	{

@@ -34,6 +34,7 @@ qboolean Force_Heal_Start(gentity_t *self, const void* vData) {
 	//NOTE: Decided to make all levels instant.
 
 	G_Sound( self, CHAN_ITEM, G_SoundIndex("sound/weapons/force/heal.wav") );
+	Force_StartCastPose(self, FP_HEAL); // Instant Heal returns false after success.
 	return qfalse;
 }
 

@@ -1007,6 +1007,7 @@ extern	vmCvar_t	g_svfps;
 
 extern	vmCvar_t	g_forceRegenTime;
 extern	vmCvar_t	g_spawnInvulnerability;
+void Force_ApplyCastPose(gentity_t *ent);
 extern	vmCvar_t	g_forcePowerDisable;
 extern	vmCvar_t	g_weaponDisable;
 

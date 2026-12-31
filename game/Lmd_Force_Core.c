@@ -110,6 +110,71 @@ void Force_StopPower(gentity_t *ent, int power) {
 	ent->client->ps.fd.forcePowersActive &= ~( 1 << power );
 }
 
+static qboolean Force_CastIdle( int anim ) {
+	switch ( anim ) {
+	case BOTH_STAND1: case BOTH_STAND1IDLE1: case BOTH_STAND2:
+	case BOTH_STAND2IDLE1: case BOTH_STAND2IDLE2: case BOTH_STAND3:
+	case BOTH_STAND5: case BOTH_STAND6: case BOTH_STAND9: case BOTH_STAND9IDLE1:
+	case BOTH_SABERFAST_STANCE: case BOTH_SABERSLOW_STANCE:
+	case BOTH_SABERDUAL_STANCE: case BOTH_SABERSTAFF_STANCE:
+	case TORSO_WEAPONREADY1: case TORSO_WEAPONREADY2: case TORSO_WEAPONREADY3:
+	case TORSO_WEAPONREADY4: case TORSO_WEAPONREADY10:
+		return qtrue;
+	default:
+		return qfalse;
+	}
+}
+
+// Keep cosmetic casts out of playerState. In particular, Rage legs with a
+// timer would lock movement in Pmove. Send the caster a separate display hint.
+void Force_StartCastPose(gentity_t *ent, int power) {
+	gclient_t *cl = ent->client;
+	int duration;
+	animNumber_t anim;
+	if (ent->s.number >= MAX_CLIENTS || ent->localAnimIndex != 0)
+		return;
+	switch (power) {
+	case FP_HEAL:
+		anim = cl->ps.fd.forcePowerLevel[FP_HEAL] >= FORCE_LEVEL_3 ? BOTH_FORCEHEAL_START : BOTH_FORCEHEAL_QUICK;
+		break;
+	case FP_RAGE: anim = BOTH_FORCE_RAGE; break;
+	case FP_PROTECT: anim = BOTH_FORCE_PROTECT_FAST; break;
+	case FP_ABSORB: anim = BOTH_FORCE_ABSORB; break;
+	case FP_TELEPATHY: anim = BOTH_MINDTRICK1; break;
+	default: return;
+	}
+	duration = BG_AnimLength(0, anim);
+	cl->Lmd.forceCastAnim = duration > 0 ? anim : 0;
+	cl->Lmd.forceCastUntil = level.time + duration;
+}
+
+void Force_ApplyCastPose(gentity_t *ent) {
+	gclient_t *cl = ent->client;
+	entityState_t *s = &ent->s;
+	int anim = cl->Lmd.forceCastAnim;
+	cl->ps.stats[STAT_LMD_CAST_POSE] = 0;
+	if (s->eType != ET_PLAYER || ent->localAnimIndex != 0 || cl->ps.pm_type != PM_NORMAL ||
+		ent->health <= 0 || (s->eFlags & (EF_DEAD | EF_NODRAW)) || s->m_iVehicleNum || s->forceFrame) {
+		cl->Lmd.forceCastAnim = 0;
+		return;
+	}
+	if (s->torsoAnim == BOTH_FORCEGRIP_HOLD && (s->forcePowersActive & (1 << FP_DRAIN)) &&
+		!(s->forcePowersActive & (1 << FP_GRIP))) {
+		s->torsoAnim = BOTH_FORCE_DRAIN_HOLD;
+		cl->ps.stats[STAT_LMD_CAST_POSE] = BOTH_FORCE_DRAIN_HOLD;
+	}
+	if (!anim)
+		return;
+	if (level.time >= cl->Lmd.forceCastUntil || (s->eFlags & (EF_FIRING | EF_ALT_FIRING)) ||
+		s->saberInFlight || s->groundEntityNum == ENTITYNUM_NONE || !Force_CastIdle(s->legsAnim) ||
+		(!Force_CastIdle(s->torsoAnim) && !(anim == BOTH_MINDTRICK1 && s->torsoAnim == BOTH_FORCEPUSH))) {
+		cl->Lmd.forceCastAnim = 0;
+		return;
+	}
+	s->legsAnim = s->torsoAnim = anim;
+	cl->ps.stats[STAT_LMD_CAST_POSE] = anim;
+}
+
 qboolean Force_UsePower(gentity_t *ent, int power) {
 	
 	//Ufo: check for invalid force powers and levels
@@ -143,6 +208,7 @@ qboolean Force_UsePower(gentity_t *ent, int power) {
 	if(!ForcePowers[power]->start || ForcePowers[power]->start(ent, data)) {
 		ent->client->ps.forceAllowDeactivateTime = level.time + 1500;
 		ent->client->ps.fd.forcePowersActive |= (1 << power);
+		Force_StartCastPose(ent, power);
 	}
 
 	if(ForcePowers[power]->hearDistance) {

@@ -3,6 +3,7 @@
 void Force_DrainForceEnergy(gentity_t *ent, int power, int energy);
 qboolean Force_CanUsePower(gentity_t *ent, int power);
 qboolean Force_UsePower(gentity_t *ent, int power);
+void Force_StartCastPose(gentity_t *ent, int power);
 void Force_StopPower(gentity_t *ent, int power);
 
 //Neutral

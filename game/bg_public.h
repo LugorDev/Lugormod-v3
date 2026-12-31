@@ -547,7 +547,8 @@ typedef enum {
         STAT_PROFESSION,      //Lugormod profession
         STAT_LEVEL,           //Lugormod Level
         STAT_EXTRA_FORCE_BITS, //Lugormod extra bits for >3 force levels
-        STAT_EXTRA_FORCE_BITS2  //Lugormod extra bits for >3 force levels
+        STAT_EXTRA_FORCE_BITS2, //Lugormod extra bits for >3 force levels
+        STAT_LMD_CAST_POSE = 15 // server-selected animation for the caster's own renderer
 
 //        STAT_PERS_FLAGS, //Lugormod persistant flags
 } statIndex_t;

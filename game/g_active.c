@@ -4699,6 +4699,10 @@ void ClientEndFrame( gentity_t *ent ) {
 	SendPendingPredictableEvents( &ent->client->ps );
 
 	lmd_crosshairEntTrace(ent);
+#ifdef LMD_NEW_FORCEPOWERS
+	if (!isNPC)
+		Force_ApplyCastPose(ent);
+#endif
 
 	// set the bit for the reachability area the client is currently in
 	//	i = trap_AAS_PointReachabilityAreaIndex( ent->client->ps.origin );
