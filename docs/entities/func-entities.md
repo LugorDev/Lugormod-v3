@@ -166,14 +166,9 @@ load and may disconnect if they encounter a new brush before reconnecting.
 For mixed clients, load the saved layout before players join.
 
 Each unique source reserves all its inline model slots until the level changes.
-The updated LugorDev OpenJK server supports up to 31 additional BSPs, each
-with at most 512 models including its world model. Brush zero is the world
-and cannot be selected. The game checks sv_lmdExtendedBrushes before crossing
-510 combined slots because older engines reserve collision handles 510 and
-511. Install the matching dedicated server executable and game DLL together.
-Use the inline-model fix for LMD_EJK on large layouts. Older clients may
-disconnect on these layouts even with 256-entity snapshots. The snapshot
-count and the inline model table are separate limits.
+The base map and all sources together can use up to 511 slots including their
+world models, with at most 31 additional BSPs. These limits are independent
+of the snapshot entity limit. Brush zero is the world and cannot be selected.
 
 ### Spawnflags:
 
