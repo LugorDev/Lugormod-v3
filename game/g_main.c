@@ -398,6 +398,8 @@ vmCvar_t lmd_allowEmptyHostname;
 //vmCvar_t lmd_enableUnsafeCvars;
 
 vmCvar_t lmd_enableCorpseDrag;
+vmCvar_t lmd_rescue;
+#include "Lmd_Rescue.inc"
 
 vmCvar_t lmd_rewardcr_kill;
 
@@ -646,6 +648,9 @@ static cvarTable_t		gameCvarTable[] = {
 	},
 	*/
 
+	{ &lmd_rescue, "lmd_rescue", "0", CVAR_ARCHIVE, 0, qtrue, qfalse,
+		"Enable player rescue, dragging and revival in FFA and Team FFA.",
+	},
 	{ &lmd_enableCorpseDrag, "lmd_enableCorpseDrag", "0", CVAR_ARCHIVE, 0, qtrue, qfalse,
 		"Experimental.  Enable dragging corpses with the use key.",
 	},
@@ -1827,6 +1832,7 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	// set some level globals
 	memset( &level, 0, sizeof( level ) );
 	level.time = levelTime;
+	memset(rescues,0,sizeof(rescues));nextRescueScan=0;
 	level.startTime = levelTime;
 
 	level.snd_fry = G_SoundIndex("sound/player/fry.wav");	// FIXME standing in lava / slime
@@ -5914,6 +5920,7 @@ ContinueThink:
 #endif
 	Trade_Frame();
 	Ach_Frame();
+	RescueFrame();
 	Lmd_UpdateModelPrediction();
 	// see if it is time to do a tournement restart
 	CheckTournament();

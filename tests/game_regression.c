@@ -77,10 +77,17 @@ static char lastPrint[MAX_STRING_CHARS + 32];
 #define CHECK(condition) do { checks++; if (!(condition)) { \
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
+static qboolean rescueWall;
 static int QDECL mockEngine(int call, ...) {
     va_list args;
     va_start(args, call);
     switch (call) {
+    case G_TRACE: {
+        trace_t *tr=va_arg(args,trace_t *);
+        memset(tr,0,sizeof(*tr));
+        tr->fraction=rescueWall?0:1;
+        break;
+    }
     case G_LINKENTITY:
     case G_UNLINKENTITY: {
         gentity_t *ent = va_arg(args, gentity_t *);
@@ -499,6 +506,72 @@ static void TestTerminal(gentity_t *p){
     CHECK(!Lmd_TerminalFrame(p) && !(p->flags&FL_GODMODE));
 }
 
+static void testRescue(void) {
+    extern vmCvar_t lmd_rescue;
+    static gclient_t cl[3];
+    gentity_t *med=&g_entities[0],*body=&g_entities[1],*other=&g_entities[2];
+    int oldGame=g_gametype.integer,oldMax=level.maxclients;
+    g_gametype.integer=GT_FFA;
+    level.maxclients=3;
+    level.time=1000;
+    for(int i=0;i<3;i++){
+        g_entities[i].client=&cl[i];
+        g_entities[i].inuse=qtrue;
+        g_entities[i].s.number=i;
+        g_entities[i].health=100;
+        cl[i].pers.connected=CON_CONNECTED;
+        cl[i].bodyGrabIndex=ENTITYNUM_NONE;
+    }
+    body->health=0;
+    VectorSet(cl[1].ps.origin,55,0,0);
+    usercmd_t cmd={0};
+    lmd_rescue.integer=1;
+    Rescue_Death(body,MOD_BLASTER);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0) && (cmd.buttons&BUTTON_USE));
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(body,&cmd);
+    CHECK(!cmd.buttons);
+    rescueWall=qtrue;
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    rescueWall=qfalse;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && !cmd.buttons);
+    cmd.buttons=BUTTON_USE;Rescue_Input(other,&cmd);
+    CHECK(!Rescue_Busy(2));
+    Rescue_Hurt(med);
+    CHECK(!Rescue_Busy(0));
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    level.time+=80;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0));
+    cmd.buttons=BUTTON_ATTACK;Rescue_Input(med,&cmd);
+    CHECK(!(cmd.buttons&BUTTON_ATTACK));
+    Rescue_Clear(1);
+    CHECK(!Rescue_Busy(0));
+    g_gametype.integer=GT_TEAM;
+    cl[0].sess.sessionTeam=TEAM_BLUE;cl[1].sess.sessionTeam=TEAM_RED;
+    cl[0].ps.forceHandExtend=HANDEXTEND_NONE;
+    Rescue_Death(body,MOD_BLASTER);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    cl[0].sess.sessionTeam=TEAM_RED;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0));
+    Rescue_Clear(0);
+    CHECK(!Rescue_Busy(0));
+    level.time+=21000;
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    for(int i=0;i<3;i++)Rescue_Clear(i);
+    memset(g_entities,0,sizeof(*g_entities)*3);
+    lmd_rescue.integer=0;g_gametype.integer=oldGame;level.time=0;level.maxclients=oldMax;
+}
+
 static int stationFired[MAX_CLIENTS];
 static void stationHit(gentity_t *self,gentity_t *other,gentity_t *activator) {
     stationFired[activator->s.number]++;
@@ -596,6 +669,7 @@ int main(void) {
     dllEntry(mockEngine);
     testVehicleState();
     testStationDelay();
+    testRescue();
     testModelGeometry();
     testModelPrediction();
     testModelLessPrediction();

@@ -4385,7 +4385,16 @@ void ClientSpawn_JediVsMerc(gentity_t *ent, int wDisable) {
 	}
 }
 
+static void ClientSpawnAt(gentity_t *ent,const float *rescuePos);
 void ClientSpawn(gentity_t *ent) {
+	ClientSpawnAt(ent,NULL);
+}
+void ClientRevive(gentity_t *ent,vec3_t pos) {
+	trap_SendServerCommand(-1,va("rcg %i",ent->s.number));
+	ClientSpawnAt(ent,pos);
+}
+static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
+	unsigned int missionFlags=ent->client->Lmd.playerFlags;
 	int					index;
 	vec3_t				spawn_origin, spawn_angles;
 	gclient_t			*client;
@@ -4401,6 +4410,7 @@ void ClientSpawn(gentity_t *ent) {
 	client = ent->client;
 	if (index >= 0 && index < MAX_CLIENTS) {
 		ent->s.number = index;
+		Rescue_Clear(index);
 		SSkills_Reset(ent, qfalse);
 	}
 
@@ -4517,6 +4527,7 @@ void ClientSpawn(gentity_t *ent) {
 	Interact_Clear(ent);
 
 	ClientSpawn_ResetClient(ent, index);
+	if(rescuePos)client->Lmd.playerFlags=missionFlags;
 
 	//Ravensoft had this before resetting, but meh.
 	ClientSpawn_SetupSkin(client, userinfo);
@@ -4597,8 +4608,10 @@ void ClientSpawn(gentity_t *ent) {
 		client->ps.weaponstate = WEAPON_RAISING;
 		client->ps.weaponTime = client->ps.torsoTimer;
 
-		G_KillBox( ent );
-		trap_LinkEntity (ent);
+		if(!rescuePos){
+			G_KillBox( ent );
+			trap_LinkEntity (ent);
+		}
 	}
 
 	//RoboPhred: Always do this, might need to set profession specific stuff.
@@ -4632,7 +4645,13 @@ void ClientSpawn(gentity_t *ent) {
 	if ( level.intermissiontime )
 		MoveClientToIntermission( ent );
 	else {
-		spawnPoint = ClientSpawn_GetSpawnpoint(ent, spawn_origin, spawn_angles);
+		if(rescuePos){
+			spawnPoint=NULL;
+			VectorCopy(rescuePos,spawn_origin);
+			VectorSet(spawn_angles,0,ent->s.angles[YAW],0);
+			ent->health=client->ps.stats[STAT_HEALTH]=min(30,client->ps.stats[STAT_MAX_HEALTH]);
+			client->ps.stats[STAT_ARMOR]=0;
+		}else spawnPoint = ClientSpawn_GetSpawnpoint(ent, spawn_origin, spawn_angles);
 
 		G_SetOrigin( ent, spawn_origin );
 		VectorCopy( spawn_origin, client->ps.origin );
@@ -4667,7 +4686,7 @@ void ClientSpawn(gentity_t *ent) {
 		trap_LinkEntity( ent );
 	}
 
-	if (g_spawnInvulnerability.integer)
+	if (!rescuePos && g_spawnInvulnerability.integer)
 	{
 		ent->client->ps.eFlags |= EF_INVULNERABLE;
 		ent->client->invulnerableTimer = level.time + g_spawnInvulnerability.integer;
@@ -4736,6 +4755,7 @@ void ClientDisconnect( int clientNum ) {
 	updatePlayer(ent);
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
+	Rescue_Clear(clientNum);
 	HiRuns_ClientDisconnect(ent);
 	extern void Editor_Disconnect(int slot);
 	Editor_Disconnect(clientNum);

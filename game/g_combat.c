@@ -2237,6 +2237,7 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 	}
 
 	HiRuns_PlayerDied(self);
+	Rescue_Death(self,meansOfDeath);
 
 	//Lugormod remove hook entities
 	if (self->client->hook)
@@ -5662,6 +5663,7 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 		}
 		targ->client->damage_armor += asave;
 		targ->client->damage_blood += take;
+		if (take>0 || asave>0) Rescue_Hurt(targ);
 		targ->client->damage_knockback += knockback;
 
 		if ( dir ) {

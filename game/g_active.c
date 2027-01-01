@@ -2718,7 +2718,7 @@ void ClientThink_real( gentity_t *ent ) {
 			}
 		}
 	}
-	else if (ent->client->ps.forceHandExtend == HANDEXTEND_DRAGGING)
+	else if (ent->client->ps.forceHandExtend == HANDEXTEND_DRAGGING && !Rescue_Busy(ent->s.number))
 	{
 		ent->client->ps.forceHandExtend = HANDEXTEND_WEAPONREADY;
 	}
@@ -2934,6 +2934,7 @@ void ClientThink_real( gentity_t *ent ) {
 			client->ps.speed *= bgSiegeClasses[client->siegeClass].speed;
 		}
 
+		if (Rescue_Busy(ent->s.number)) client->ps.speed *= 0.4f;
 		if (client->bodyGrabIndex != ENTITYNUM_NONE)
 		{ //can't go nearly as fast when dragging a body around
 			client->ps.speed *= 0.2f;
@@ -3660,6 +3661,8 @@ void ClientThink_real( gentity_t *ent ) {
 	{//when in a vehicle, debounce the use...
 		ucmd->buttons &= ~BUTTON_USE;
 	}
+
+	Rescue_Input(ent,ucmd);
 
 	//FIXME: need to do this before check to avoid walls and cliffs (or just cliffs?)
 	G_AddPushVecToUcmd( ent, ucmd );

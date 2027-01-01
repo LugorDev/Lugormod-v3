@@ -40,7 +40,7 @@ typedef struct {
     unsigned int questDirty;
     int nextHud, balance, rank, carried, score;
     int victim[MAX_CLIENTS], duelOpponent[MAX_CLIENTS];
-    qboolean capable, catalog, ready, panel, dialogue;
+    qboolean capable, catalog, ready, panel, dialogue, rescue;
     byte dirty[MAX_ACH], toast[MAX_ACH];
 } session_t;
 static session_t sessions[MAX_CLIENTS];
@@ -232,6 +232,9 @@ void Ach_Init(void) {
 qboolean Lmd_HasPanel(gentity_t *p) {
     return p && p->client && p->s.number>=0 && p->s.number<MAX_CLIENTS && sessions[p->s.number].panel;
 }
+qboolean Lmd_HasRescue(gentity_t *p) {
+    return Lmd_HasPanel(p) && sessions[p->s.number].rescue;
+}
 qboolean Lmd_HasDialogue(gentity_t *p) {
     return Lmd_HasPanel(p) && sessions[p->s.number].dialogue;
 }
@@ -346,11 +349,12 @@ static void Attach(gentity_t *p) {
     session_t *s=&sessions[p->s.number];
     int id=acc?Accounts_GetId(acc):0;
     if (s->account==id) return;
-    qboolean capable=s->capable, panel=s->panel, dialogue=s->dialogue;
+    qboolean capable=s->capable, panel=s->panel, dialogue=s->dialogue, rescue=s->rescue;
     memset(s,0,sizeof(*s));
     s->capable=capable;
     s->panel=panel;
     s->dialogue=dialogue;
+    s->rescue=rescue;
     s->account=id;
     if (capable) {
         trap_SendServerCommand(p->s.number,"lmdach reset");
@@ -526,6 +530,8 @@ void Cmd_Achievements(gentity_t *p,int admin) {
         s->capable=qtrue;
         s->panel=!strcmp(id,"panel1");
         s->dialogue=s->panel && !strcmp(value,"dlg1");
+        trap_Argv(5,value,sizeof(value));
+        s->rescue=s->panel && !strcmp(value,"res1");
         HiRuns_SyncTimer(p);
         s->hudCharacter=NULL;
         s->ready=s->catalog=qfalse;

@@ -1,4 +1,20 @@
-# Dragging and revival proposal
+# Dragging and revival
+
+## Playtest build
+
+Install the new jampgamex86.dll in GameData/lugormod on a stopped server. Enable with `set lmd_rescue 1` in server.cfg. It defaults to 0. No engine update is required for rescue. The older lmd_enableCorpseDrag setting only handles leftover corpses and is independent.
+
+For the graphical HUD, replace the matching client PK3 in GameData/LugormodJK with the game closed. Use only one architecture. Clients without the rescue HUD receive center-screen prompts.
+
+- FFA players press Use after dying to request help from nearby players. Team FFA automatically requests help from teammates. Use again to withdraw. Attack still respawns after the usual delay.
+- Aim at the fallen player within 80 units. Tap Use to grab. Walk, then tap Use to release. Hold Use for three seconds while stationary to revive. Rescuers move at 40 percent speed while dragging. Damage interrupts a revive.
+- The window lasts up to 20 seconds, subject to forced respawn. Recovery requires clear standing space on safe ground. The player gets up at the rescue location with up to 30 HP and no armor. This uses normal class spawn initialization and preserves Lugormod player flags. Death permanently cancels the current timed attempt.
+- The server excludes bots, spectators, duels, vehicles, suicide, telefrags, falls, drowning, lava, slime, trigger hurt and bodies marked for removal or disintegration. Mission scripting can independently end or reset the quest.
+- The HUD marks one nearby visible casualty at a time. Dragging uses existing character poses and collision traces. The game does not simulate a physical hand grip on a ragdoll.
+
+## Original design and future checks
+
+The proposal below describes design goals. The playtest behavior above takes precedence, including FFA consent and the supported modes.
 
 ## Player experience
 
