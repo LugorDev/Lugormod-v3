@@ -673,6 +673,8 @@ extern entityInfo_t lmd_door_info;
 
 void lmd_drop(gentity_t *ent);
 extern entityInfo_t lmd_drop_info;
+void SP_target_cleardrops(gentity_t *ent);
+extern entityInfo_t target_cleardrops_info;
 
 void lmd_flagplayer(gentity_t *ent);
 extern entityInfo_t lmd_flagplayer_info;
@@ -963,6 +965,7 @@ spawn_t	spawnInitValues[] = {
 	{"target_kill", SP_target_kill, Logical_True, &target_kill_info},
 	{"target_position", SP_target_position, Logical_True, &target_position_info},
 	{"target_location", SP_target_location, Logical_True, &target_location_info},
+	{"target_cleardrops", SP_target_cleardrops, Logical_True, &target_cleardrops_info},
 	{"target_counter", SP_target_counter, Logical_True, &target_counter_info},
 	{"target_doorstate", SP_target_doorstate, Logical_True, &target_doorstate_info},
 	{"target_random", SP_target_random, Logical_True, &target_random_info},

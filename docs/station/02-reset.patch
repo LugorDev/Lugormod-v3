@@ -1,0 +1,112 @@
+diff --git a/ctf1_station.lmd b/ctf1_station.lmd
+index 386db65..f85ad8a 100644
+--- a/ctf1_station.lmd
++++ b/ctf1_station.lmd
+@@ -3092,7 +3092,7 @@
+ "targetname" "q_kill_11"
+ "bouncecount" "-1"
+ "count" "6"
+-"target" "q_comp"
++"target" "q_gravity_once"
+ }
+ {
+ "classname" "target_activate"
+@@ -4702,7 +4702,7 @@
+ }
+ {
+ "classname" "target_relay"
+-"targetname" "q_pickupsah3"
++"targetname" "q_cell3_ambush"
+ "target" "q_pickupsah_p"
+ }
+ {
+@@ -4712,7 +4712,7 @@
+ }
+ {
+ "classname" "lmd_flagplayer"
+-"targetname" "q_pickupsah3"
++"targetname" "q_cell3_ambush"
+ "flags" "16"
+ }
+ {
+@@ -4784,7 +4784,7 @@
+ }
+ {
+ "classname" "target_relay"
+-"targetname" "q_pickupsah3"
++"targetname" "q_cell3_ambush"
+ "target" "doorfml_q1"
+ }
+ {
+@@ -4795,7 +4795,7 @@
+ {
+ "classname" "npc_reborn"
+ "count" "-1"
+-"targetname" "q_pickupsah3"
++"targetname" "q_cell3_ambush"
+ "npc_target" "q_kill_fml_d"
+ "spawnflags" "8"
+ "origin" "-4247 630 -39"
+@@ -4803,7 +4803,7 @@
+ {
+ "classname" "npc_reborn"
+ "count" "-1"
+-"targetname" "q_pickupsah3"
++"targetname" "q_cell3_ambush"
+ "npc_target" "q_kill_fml_d"
+ "spawnflags" "8"
+ "origin" "-4372 455 -39"
+@@ -4818,7 +4818,7 @@
+ {
+ "classname" "npc_reborn"
+ "count" "-1"
+-"targetname" "q_pickupsah3"
++"targetname" "q_cell3_ambush"
+ "npc_target" "q_kill_fml_d"
+ "spawnflags" "8"
+ "origin" "-4135 504 -39"
+@@ -4887,3 +4887,44 @@
+ "target" "q_timer_solo_stop"
+ "target2" "q_timer_coop_stop"
+ }
++{
++"classname" "target_counter"
++"targetname" "q_pickupsah3"
++"count" "1"
++"bouncecount" "0"
++"target" "q_cell3_ambush"
++}
++{
++"classname" "target_modify"
++"targetname" "q_start"
++"target" "q_pickupsah3"
++}
++{
++"classname" "target_counter"
++"targetname" "q_gravity_once"
++"count" "1"
++"bouncecount" "0"
++"target" "q_comp"
++}
++{
++"classname" "target_deactivate"
++"targetname" "q_reset"
++"target" "q_gravity_once"
++"target2" "q_kill_fml_d"
++"target3" "q_pickupsah3"
++}
++{
++"classname" "target_cleardrops"
++"targetname" "q_reset"
++"target" "q_comp"
++}
++{
++"classname" "target_modify"
++"targetname" "q_start"
++"target" "q_gravity_once"
++}
++{
++"classname" "target_modify"
++"targetname" "q_start"
++"target" "q_kill_fml_d"
++}

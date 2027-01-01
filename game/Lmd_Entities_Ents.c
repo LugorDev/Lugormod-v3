@@ -3156,8 +3156,53 @@ void lmd_gate(gentity_t* ent)
     ent->use = lmd_gate_use;
 }
 
+// GenericStrings[0] belongs to the runtime drop and is freed by G_FreeEntity.
+// Copy the spawner name so editing or deleting the spawner cannot orphan
+// the group or make it refer to a recycled entity slot.
+static void target_cleardrops_use(gentity_t* self, gentity_t* other, gentity_t* activator)
+{
+    if (!self->target || !*self->target)
+        return;
+
+    for (int i = MAX_CLIENTS; i < level.num_entities; ++i)
+    {
+        gentity_t* drop = &g_entities[i];
+        if (drop->inuse && drop->classname && !Q_stricmp(drop->classname, "lmd_drop_object") &&
+            drop->GenericStrings[0] && !Q_stricmp(drop->GenericStrings[0], self->target))
+            G_FreeEntity(drop);
+    }
+}
+
+static const entityInfoData_t target_cleardrops_keys[] = {
+    {"Target", "Targetname of the lmd_drop or lmd_dropcr spawners whose uncollected items should be removed."},
+    {NULL, NULL}
+};
+entityInfo_t target_cleardrops_info = {
+    "Remove active drops from a named group without firing pickup or timeout targets. Spawners remain usable.",
+    NULL, target_cleardrops_keys
+};
+
+void SP_target_cleardrops(gentity_t* ent)
+{
+    ent->use = target_cleardrops_use;
+}
+
+// A pickup or timeout target can itself trigger a cleanup. Exclude the item
+// already being consumed until its target chain has finished.
+static void DropFinish(gentity_t* ent, gentity_t* activator, const char* target)
+{
+    G_Free(ent->GenericStrings[0]);
+    ent->GenericStrings[0] = NULL;
+    ent->touch = NULL;
+    ent->use = NULL;
+    G_UseTargets2(ent, activator, target);
+    G_FreeEntity(ent);
+}
+
 void lmd_drop_object_trypickup(gentity_t* ent, gentity_t* other)
 {
+    if (!other || !other->client)
+        return;
     if (ent->pain_debounce_time > level.time)
         return;
     if (other->health < 1)
@@ -3196,8 +3241,7 @@ void lmd_drop_object_trypickup(gentity_t* ent, gentity_t* other)
     }
     if (ent->noise_index)
         G_Sound(other, CHAN_AUTO, ent->noise_index);
-    G_UseTargets(ent, other);
-    G_FreeEntity(ent);
+    DropFinish(ent, other, ent->target);
 }
 
 void lmd_drop_object_touch(gentity_t* ent, gentity_t* other, trace_t* trace)
@@ -3214,8 +3258,7 @@ void lmd_drop_object_think(gentity_t* ent)
 {
     if (ent->painDebounceTime > 0 && level.time >= ent->painDebounceTime)
     {
-        G_UseTargets2(ent, ent->activator, ent->target2);
-        G_FreeEntity(ent);
+        DropFinish(ent, ent->activator, ent->target2);
         return;
     }
     ent->nextthink = level.time + FRAMETIME;
@@ -3247,6 +3290,7 @@ void lmd_drop_use(gentity_t* self, gentity_t* other, gentity_t* activator)
     }
 
     dropped->classname = "lmd_drop_object";
+    dropped->GenericStrings[0] = G_NewString2(self->targetname);
     dropped->s.eType = ET_GENERAL;
     dropped->count = self->count;
     dropped->parent = NULL;
@@ -3338,6 +3382,7 @@ const entityInfoData_t lmd_drop_keys[] = {
     {"#UKEYS", NULL},
     {"#MODEL", NULL},
     {"#HITBOX", NULL},
+    {"Targetname", "Fire to create a drop. Use this name as the target of target_cleardrops to remove uncollected items."},
     {"Target", "Target to fire when picked up."},
     {"Target2", "Target to fire when time runs out."},
     {"Noise", "Sound to make when being picked up"},

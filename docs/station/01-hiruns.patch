@@ -1,0 +1,67 @@
+diff --git a/ctf1_station.lmd b/ctf1_station.lmd
+index 778498d..386db65 100644
+--- a/ctf1_station.lmd
++++ b/ctf1_station.lmd
+@@ -2433,5 +2433,4 @@
+ {
+ "classname" "lmd_gate"
+-"targetname" "q_enter_event"
+ "target" "q_solo_done"
+ "target2" "q_solo_denied"
+@@ -2440,5 +2439,4 @@
+ {
+ "classname" "lmd_gate"
+-"targetname" "q_enter_event"
+ "target" "q_coop_done"
+ "target2" "q_coop_denied"
+@@ -2683,7 +2681,8 @@
+ }
+ {
+-"classname" "target_relay"
++"classname" "target_delay"
+ "targetname" "q_enter_2"
+-"target" "q_solo_done"
++"wait" "5"
++"target" "q_start"
+ }
+ {
+@@ -3816,4 +3815,5 @@
+ "targetname" "q_coop_done"
+ "target" "q_exit_ter"
++"target2" "q_timer_mode"
+ }
+ {
+@@ -3831,4 +3831,5 @@
+ "targetname" "q_solo_done"
+ "target" "q_exit_ter"
++"target2" "q_timer_mode"
+ }
+ {
+@@ -4860,5 +4861,5 @@
+ {
+ "classname" "lmd_timer"
+-"targetname" "q_out"
++"targetname" "q_timer_solo_stop"
+ "target" "SpaceStationInvestigation"
+ "spawnflags" "1"
+@@ -4866,5 +4867,5 @@
+ {
+ "classname" "lmd_timer"
+-"targetname" "q_out"
++"targetname" "q_timer_coop_stop"
+ "target" "SpaceStationInvestigationCoop"
+ "spawnflags" "1"
+@@ -4876,2 +4877,13 @@
+ "count" "2"
+ }
++{
++"classname" "target_relay"
++"targetname" "q_out"
++"target" "q_timer_mode"
++}
++{
++"classname" "lmd_gate"
++"targetname" "q_timer_mode"
++"target" "q_timer_solo_stop"
++"target2" "q_timer_coop_stop"
++}

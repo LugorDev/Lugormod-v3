@@ -757,6 +757,54 @@ static void testStationTargets(void) {
     level.num_entities=0;
 }
 
+static void testStationDrops(void) {
+    extern void lmd_drop_use(gentity_t *,gentity_t *,gentity_t *);
+    extern void SP_target_cleardrops(gentity_t *);
+    extern void target_counter_use(gentity_t *,gentity_t *,gentity_t *);
+    static gentity_t spawner,reset,gate;
+    level.time=5000;
+    level.num_entities=MAX_CLIENTS+3;
+    gentity_t *cells=&g_entities[MAX_CLIENTS];
+    for(int i=0;i<3;i++){
+        cells[i].s.number=MAX_CLIENTS+i;
+        cells[i].classname="lmd_drop";
+        cells[i].targetname="q_comp";
+        cells[i].target=i==2?"q_pickupsah3":"q_pickupsah";
+        cells[i].delay=-1000;
+        cells[i].inuse=qtrue;
+        cells[i].use=lmd_drop_use;
+    }
+    reset.inuse=qtrue;
+    reset.target="Q_COMP";
+    SP_target_cleardrops(&reset);
+    spawner.targetname="other_quest";
+    lmd_drop_use(&spawner,NULL,NULL);
+    gentity_t *unrelated=&cells[3];
+    CHECK(unrelated->inuse);
+    for(int run=0;run<3;run++){
+        gate.inuse=qtrue;gate.count=1;gate.target="q_comp";
+        target_counter_use(&gate,NULL,NULL);
+        target_counter_use(&gate,NULL,NULL);
+        int live=0,ambush=0;
+        for(int i=MAX_CLIENTS+4;i<level.num_entities;i++){
+            gentity_t *drop=&g_entities[i];
+            if(!drop->inuse)continue;
+            live++;
+            CHECK(drop->target && !strcmp(drop->classname,"lmd_drop_object"));
+            if(!strcmp(drop->target,"q_pickupsah3"))ambush++;
+        }
+        CHECK(live==3 && ambush==1);
+        reset.use(&reset,NULL,NULL);
+        reset.use(&reset,NULL,NULL);
+        CHECK(unrelated->inuse && cells[0].inuse && cells[1].inuse && cells[2].inuse);
+        for(int i=MAX_CLIENTS+4;i<level.num_entities;i++)CHECK(!g_entities[i].inuse);
+        level.time+=2000;
+    }
+    G_FreeEntity(unrelated);
+    memset(cells,0,sizeof(*cells)*(level.num_entities-MAX_CLIENTS));
+    level.num_entities=level.time=0;
+}
+
 static void testStationDelay(void) {
     extern void Use_Target_Delay(gentity_t *,gentity_t *,gentity_t *);
     static gclient_t clients[2];
@@ -851,6 +899,7 @@ int main(void) {
     testVehicleState();
     testStationDelay();
     testStationTargets();
+    testStationDrops();
     testModelGeometry();
     testModelPrediction();
     testModelLessPrediction();
