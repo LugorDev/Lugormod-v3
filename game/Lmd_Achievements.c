@@ -5,6 +5,7 @@
 #include "Lmd_Professions.h"
 #include "Lmd_Arrays.h"
 #include "Lmd_Achievements.h"
+#include "Lmd_HiRuns.h"
 #include <time.h>
 #include <limits.h>
 
@@ -351,7 +352,10 @@ static void Attach(gentity_t *p) {
     s->panel=panel;
     s->dialogue=dialogue;
     s->account=id;
-    if (capable) trap_SendServerCommand(p->s.number,"lmdach reset");
+    if (capable) {
+        trap_SendServerCommand(p->s.number,"lmdach reset");
+        HiRuns_SyncTimer(p);
+    }
     if (!acc) return;
     if (Unique(p,"sys_import")) {
         int stats[4]={0};
@@ -522,6 +526,7 @@ void Cmd_Achievements(gentity_t *p,int admin) {
         s->capable=qtrue;
         s->panel=!strcmp(id,"panel1");
         s->dialogue=s->panel && !strcmp(value,"dlg1");
+        HiRuns_SyncTimer(p);
         s->hudCharacter=NULL;
         s->ready=s->catalog=qfalse;
         memset(s->dirty,1,sizeof(s->dirty));
@@ -534,7 +539,10 @@ void Cmd_Achievements(gentity_t *p,int admin) {
             Reload();
             for (int k=0;k<MAX_CLIENTS;k++) {
                 session_t *slot=&sessions[k];
-                if (slot->capable && g_entities[k].inuse) trap_SendServerCommand(k,"lmdach reset");
+                if (slot->capable && g_entities[k].inuse) {
+                    trap_SendServerCommand(k,"lmdach reset");
+                    HiRuns_SyncTimer(&g_entities[k]);
+                }
                 slot->ready=slot->catalog=qfalse;
                 memset(slot->toast,0,sizeof(slot->toast));
                 memset(slot->dirty,1,sizeof(slot->dirty));

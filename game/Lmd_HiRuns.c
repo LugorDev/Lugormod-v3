@@ -389,6 +389,15 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 	Disp(ent, "%s", msg);
 }
 
+// Panel registration and HUD resets can happen after the shared timer starts.
+void HiRuns_SyncTimer(gentity_t *player) {
+	if (!Lmd_HasPanel(player) || !player->client->Lmd.hiRuns.running) return;
+	LmdHiRun_t *run = HiRuns_GetRun(HiRuns_GetClientRunIndex(player->client));
+	if (!run || !run->active || !HiRuns_IsParticipant(run, player->s.number)) return;
+	trap_SendServerCommand(player->s.number, va("lmdpanel start %d %d", run->startTime,
+		run->entryCount ? run->entries[0].durationMs : 0));
+}
+
 void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount) {
 	if (!player || !player->client || !runName || !runName[0]) {
 		return;
@@ -450,9 +459,7 @@ void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount
 			ent->client->Lmd.hiRuns.running = qtrue;
 			ent->client->Lmd.hiRuns.pendingStop = qfalse;
 			run->stopRequested[clientNum] = qfalse;
-            if (Lmd_HasPanel(ent))
-                trap_SendServerCommand(clientNum,va("lmdpanel start %d %d",run->startTime,
-                    run->entryCount ? run->entries[0].durationMs : 0));
+			HiRuns_SyncTimer(ent);
             Disp(ent, "^5Run started: ^3%s", run->name);
 		}
 	} else {

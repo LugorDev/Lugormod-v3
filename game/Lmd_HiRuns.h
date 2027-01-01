@@ -31,6 +31,7 @@ void HiRuns_Load(void);
 void HiRuns_Save(void);
 void HiRuns_ListRuns(gentity_t *ent);
 void HiRuns_Show(gentity_t *ent, const char *nameOrIndex);
+void HiRuns_SyncTimer(gentity_t *player);
 void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount);
 void HiRuns_TimerStop(gentity_t *player, const char *runName);
 void HiRuns_ShowTerminal(gentity_t *player, const char *runName);

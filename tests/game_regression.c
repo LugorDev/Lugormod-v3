@@ -68,6 +68,7 @@ void Cmd_Spawnstring_f(gentity_t *ent,int arg);
 void Editor_Disconnect(int slot);
 static const char *terminalInfo="";
 static char panelLog[8192];
+static char timerStart[MAX_CLIENTS][128];
 static const char *commandArgs[12];
 static char screens[MAX_CLIENTS][MAX_STRING_CHARS + 32];
 static char lastPrint[MAX_STRING_CHARS + 32];
@@ -113,6 +114,8 @@ static int QDECL mockEngine(int call, ...) {
     case G_SEND_SERVER_COMMAND: {
         int client = va_arg(args, int);
         const char *message = va_arg(args, const char *);
+        if (client>=0 && client<MAX_CLIENTS && !strncmp(message,"lmdpanel start ",15))
+            Q_strncpyz(timerStart[client],message,sizeof(timerStart[client]));
         if (!strncmp(message,"lmdpanel ",9) || !strncmp(message,"jof_dialogue ",13)) {
             Q_strcat(panelLog,sizeof(panelLog),message);
             Q_strcat(panelLog,sizeof(panelLog),"\n");
@@ -911,6 +914,29 @@ int main(void) {
     memset(commandArgs,0,sizeof(commandArgs));
     commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
     Cmd_Achievements(a,0);
+    // Check delivery per recipient, including when slot zero joins last.
+    Cmd_Achievements(b,0);
+    for(int order=0;order<2;order++){
+        gentity_t *firstRunner=order?b:a,*secondRunner=order?a:b;
+        memset(timerStart,0,sizeof(timerStart));
+        HiRuns_TimerStart(firstRunner,"Duo",2);
+        CHECK(!*timerStart[0] && !*timerStart[1]);
+        level.time+=2000;
+        HiRuns_TimerStart(secondRunner,"Duo",2);
+        CHECK(*timerStart[0] && !strcmp(timerStart[0],timerStart[1]));
+        CHECK(!strcmp(timerStart[0],va("lmdpanel start %d 0",level.time)));
+        HiRuns_ClientDisconnect(firstRunner);
+        CHECK(!secondRunner->client->Lmd.hiRuns.running);
+    }
+    Ach_Disconnect(1);
+    memset(timerStart,0,sizeof(timerStart));
+    HiRuns_TimerStart(a,"Duo",2);
+    HiRuns_TimerStart(b,"Duo",2);
+    CHECK(*timerStart[0] && !*timerStart[1]);
+    level.time+=1500;
+    Cmd_Achievements(b,0);
+    CHECK(!strcmp(timerStart[0],timerStart[1]));
+    HiRuns_ClientDisconnect(b);
     level.num_entities=43;
     char *data[]={
         "classname,lmd_terminal,cmd,Enter,cmd2,Exit,target2,gate,targetname,menu,",
