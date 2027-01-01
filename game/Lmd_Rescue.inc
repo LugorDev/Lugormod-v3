@@ -159,12 +159,11 @@ void Rescue_Input(gentity_t *p,usercmd_t *cmd){
 }
 static qboolean RescueSafe(const vec3_t pos,int slot){
     vec3_t feet,lo,hi;
-    int hits[64];
+    int hits[MAX_GENTITIES];
     VectorCopy(pos,feet);feet[2]+=DEFAULT_MINS_2+2;
     if(trap_PointContents(feet,slot)&(CONTENTS_LAVA|CONTENTS_SLIME|CONTENTS_NODROP))return qfalse;
     VectorAdd(pos,playerMins,lo);VectorAdd(pos,playerMaxs,hi);
     int n=trap_EntitiesInBox(lo,hi,hits,ARRAY_LEN(hits));
-    if(n>=ARRAY_LEN(hits))return qfalse;
     for(int k=0;k<n;k++){
         gentity_t *e=&g_entities[hits[k]];
         if(e->classname && (!Q_stricmp(e->classname,"trigger_hurt") || !Q_stricmp(e->classname,"trigger_teleport")) &&
@@ -230,11 +229,17 @@ static qboolean RescueRoom(gentity_t *body,vec3_t pos){
 
     // Sweep the prone hull so the fallback cannot cross walls. Only ignore
     // players during this sweep. Each destination needs full standing room.
-    vec3_t start,end,high={15,15,-8};
+    vec3_t start,end,high={15,15,-8},inset;
     trace_t tr;
-    VectorCopy(origin,start);start[2]+=1;
-    trap_Trace(&tr,origin,playerMins,high,start,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
-    if(tr.startsolid || tr.allsolid || tr.fraction<1)return qfalse;
+    // A corpse slightly embedded in the floor starts every full sweep solid.
+    // Trim only the bottom two units for the upward clearance check. All
+    // horizontal sweeps and the final ground/occupancy checks use full feet.
+    VectorCopy(playerMins,inset);
+    inset[2]+=2;
+    VectorCopy(origin,start);start[2]+=2;
+    trap_Trace(&tr,origin,inset,high,start,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
+    if(tr.startsolid || tr.allsolid)return qfalse;
+    VectorCopy(tr.endpos,start);
     if(RescueSpot(slot,start,pos))return qtrue;
     for(int radius=10;radius<=40;radius+=10){
         for(int k=0;k<ARRAY_LEN(dirs);k++){
@@ -268,6 +273,9 @@ static void RescueUpdate(int i){
     if(level.time-s->start<AID_TIME)return;
     vec3_t pos;
     if(!RescueRoom(body,pos)){
+        G_LogPrintf("Rescue blocked: map %s, slot %d at %.2f %.2f %.2f, helper %d at %.2f %.2f %.2f\n",
+            level.rawmapname,j,body->client->ps.origin[0],body->client->ps.origin[1],body->client->ps.origin[2],
+            i,p->client->ps.origin[0],p->client->ps.origin[1],p->client->ps.origin[2]);
         RescueRelease(i);RescueNotice(i,R_BLOCK);return;
     }
     Rescue_Clear(j);
