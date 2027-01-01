@@ -666,6 +666,7 @@ extern entityInfo_t lmd_body_info;
 
 void lmd_chance(gentity_t *ent);
 extern entityInfo_t lmd_chance_info;
+extern entityInfo_t lmd_achievement_info;
 
 void lmd_door(gentity_t *ent);
 extern entityInfo_t lmd_door_info;
@@ -810,6 +811,7 @@ spawn_t	spawnInitValues[] = {
 	{"lmd_body", lmd_body, Logical_True, &lmd_body_info},
 
 	{"lmd_chance", lmd_chance, Logical_True, &lmd_chance_info},
+	{"lmd_achievement", SP_lmd_achievement, Logical_True, &lmd_achievement_info},
 
 	{"lmd_door", lmd_door, Logical_False, &lmd_door_info},
 	{"t2_door", lmd_door, Logical_False},	

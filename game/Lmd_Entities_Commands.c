@@ -624,6 +624,11 @@ void Cmd_Place_f (gentity_t *ent, int iArg){
 	if (trap_Argc() == 2) Q_strncpyz(arg, "0", sizeof(arg));
 	else trap_Argv(2, arg, sizeof(arg));
 	spawnData = ParseEntitySpawnstring(string);
+    // Persist attribution for searches, never use this editable key for permissions.
+    if(ent->client->pers.Lmd.account){
+        extern int Accounts_GetId(Account_t *);
+        Lmd_Entities_setSpawnstringKey(spawnData,"lmd_builder",va("%d",Accounts_GetId(ent->client->pers.Lmd.account)));
+    } else Lmd_Entities_deleteSpawnstringKey(spawnData,"lmd_builder");
 	if(arg[0] != '*') {
 		vec3_t origin, dir;
 		int move = atoi(arg);
@@ -655,7 +660,8 @@ void Cmd_Place_f (gentity_t *ent, int iArg){
 	Disp(ent, va("^3Entity spawned as number ^2%i^3.", spawn->s.number));
 
 
-	if(classname[0] != '*') {
+	// Explicit origins (place <class> * ...) have no aim trace or surface offset.
+	if(arg[0] != '*') {
 		if (spawn->r.contents) {
 			qboolean change = qfalse;
 
@@ -835,6 +841,7 @@ void Cmd_ShowEntities_f (gentity_t *ent, int iArg){
 	}
 }
 
+#include "Lmd_Editor.inc"
 void Cmd_Spawnstring_f(gentity_t *ent, int iArg){
 	char arg[MAX_STRING_CHARS];
 	char arg2[MAX_STRING_CHARS];
@@ -848,6 +855,7 @@ void Cmd_Spawnstring_f(gentity_t *ent, int iArg){
 		return;
 	}
 
+	if(!Q_stricmp(arg,"panel")) { EditorCommand(ent); return; }
 	if(Q_stricmp(arg, "view") == 0){
 		char *str;
 		int slen;
@@ -1505,6 +1513,14 @@ void Cmd_PlayerSpawnPoint_f(gentity_t* ent, int iArg)
 
 int Lmd_logic_count();
 
+static int MapentsSnapshotCount(const gentity_t* ent)
+{
+    int count = 0;
+    while (trap_BotGetSnapshotEntity(ent->s.number, count) != -1)
+        count++;
+    return count;
+}
+
 void Cmd_Mapents_f(gentity_t* ent, int iArg)
 {
     int argc = trap_Argc();
@@ -1549,7 +1565,8 @@ void Cmd_Mapents_f(gentity_t* ent, int iArg)
                  "^3Total entities: ^2%i\n"
                  "^6Editable entities: ^2%i\n"
                  "^5Game entities: ^2%i\n"
-                 "^2Logic entities: ^2%i", t, c, t - l, l));
+                 "^2Logic entities: ^2%i\n"
+                 "^3Snapshot Entities: ^2%i", t, c, t - l, l, MapentsSnapshotCount(ent)));
         return;
     }
     else if (Q_stricmp(arg, "save") == 0)
@@ -1581,16 +1598,7 @@ void Cmd_Mapents_f(gentity_t* ent, int iArg)
     else if (!Q_stricmp(arg, "snapshot")
         || !Q_stricmp(arg, "snap"))
     {
-        int sequence = 0;
-        int count = 0;
-
-        while (trap_BotGetSnapshotEntity(ent->s.number, sequence) != -1)
-        {
-            sequence++;
-            count++;
-        }
-
-        Disp(ent, va("^3Snapshot Entities: ^2%i", count));
+        Disp(ent, va("^3Snapshot Entities: ^2%i", MapentsSnapshotCount(ent)));
     }
 
     else

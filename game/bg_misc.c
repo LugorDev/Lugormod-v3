@@ -3286,10 +3286,11 @@ void BG_PlayerStateToEntityState( playerState_t *ps, entityState_t *s, qboolean 
 
 	s->saberHolstered = ps->saberHolstered;
 #ifdef QAGAME
-	// Other clients do not receive the player's profession stats. Use the
+	// Other clients do not receive the player's profession or weapon inventory. Use the
 	// existing one-bit entity field, independent of playerState.userInt3.
 	if (s->eType == ET_PLAYER)
-		s->userInt3 = (ps->stats[STAT_PROFESSION] == PROF_JEDI && ps->weapon == WP_MELEE);
+		s->userInt3 = (ps->stats[STAT_PROFESSION] == PROF_JEDI && ps->weapon == WP_MELEE &&
+			(ps->stats[STAT_WEAPONS] & (1 << WP_SABER)));
 #endif
 
 	if (ps->genericEnemyIndex != -1)
@@ -3447,10 +3448,11 @@ void BG_PlayerStateToEntityStateExtraPolate( playerState_t *ps, entityState_t *s
 
 	s->saberHolstered = ps->saberHolstered;
 #ifdef QAGAME
-	// Other clients do not receive the player's profession stats. Use the
+	// Other clients do not receive the player's profession or weapon inventory. Use the
 	// existing one-bit entity field, independent of playerState.userInt3.
 	if (s->eType == ET_PLAYER)
-		s->userInt3 = (ps->stats[STAT_PROFESSION] == PROF_JEDI && ps->weapon == WP_MELEE);
+		s->userInt3 = (ps->stats[STAT_PROFESSION] == PROF_JEDI && ps->weapon == WP_MELEE &&
+			(ps->stats[STAT_WEAPONS] & (1 << WP_SABER)));
 #endif
 
 	if (ps->genericEnemyIndex != -1)

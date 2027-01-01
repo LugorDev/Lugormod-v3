@@ -2101,11 +2101,14 @@ void lmd_menu_show(gentity_t* player, gentity_t* menu)
 }
 
 
+#include "Lmd_TerminalDialogue.inc"
+
 void lmd_menu_exit(gentity_t* player)
 {
     if (!player || !player->client)
         return;
 
+    TerminalStop(player,qfalse);
     player->client->Lmd.lmdMenu.lastUsedEntityNum = player->client->Lmd.lmdMenu.entityNum;
     player->client->Lmd.lmdMenu.lastUsedTime = level.time;
     player->client->Lmd.lmdMenu.entityNum = 0;
@@ -2345,6 +2348,22 @@ void lmd_terminal_use(gentity_t* self, gentity_t* other, gentity_t* activator)
     if (!PlayerUseableCheck(self, activator))
         return;
 
+    if (!activator || !activator->client) return;
+    if (TerminalSupported(activator)) {
+        if (!TerminalPlayer(activator) || self->s.number<0 || self->s.number>=MAX_GENTITIES) return;
+        terminalDialogue_t *active=&terminalDialogs[activator->s.number];
+        if (active->serial && active->entity==self->s.number && TerminalCurrent(activator,active)) return;
+        if (activator->client->Lmd.lmdMenu.entityNum || self->genericValue1>level.time ||
+            (self->flags & FL_INACTIVE) || self->count<1 || self->count>6) return;
+        if ((self->spawnflags & 4) && (activator->client->ps.groundEntityNum==ENTITYNUM_NONE ||
+            (activator->client->Lmd.lmdMenu.lastUsedEntityNum==self->s.number &&
+             level.time-activator->client->Lmd.lmdMenu.lastUsedTime<1000))) return;
+        self->genericValue1=level.time+800;
+        TerminalOpen(activator,self);
+        G_UseTargets2(self,activator,self->GenericStrings[7]);
+        return;
+    }
+
     if (self->genericValue1 > level.time)
         return;
     self->genericValue1 = level.time + 800;
@@ -2419,6 +2438,10 @@ void lmd_terminal_interact(gentity_t* self, gentity_t* activator)
         return;
     }
     
+    if (activator->s.number>=0 && activator->s.number<MAX_CLIENTS && terminalDialogs[activator->s.number].serial) {
+        if (terminalDialogs[activator->s.number].entity==self->s.number) TerminalAnswer(activator,i-1);
+        return;
+    }
     qboolean exitLmdMenu = self->spawnflags & 4 && activator->client && activator->client->Lmd.lmdMenu.entityNum > 0;
     if (exitLmdMenu && i >= 1 && i <= self->count) trap_SendServerCommand(activator->s.number, "cp \" \"");
 
@@ -2482,6 +2505,7 @@ entityInfo_t lmd_terminal_info = {
 
 void lmd_terminal(gentity_t* ent)
 {
+    if(ent->s.number>=0 && ent->s.number<MAX_GENTITIES) terminalGeneration[ent->s.number]++;
     /*
     [b]lmd_terminal[/b]
     Generic interactive terminal.  Will display the targets and descriptions in the console or screen, and will let the player use "/interact" to trigger the target of their choise.

@@ -3638,6 +3638,8 @@ void Cmd_EngageDuel_f(gentity_t *ent){
 
 			PlayerAcc_Stats_SetDuels(ent, PlayerAcc_Stats_GetDuels(ent) + 1);
 			PlayerAcc_Stats_SetDuels(challenged, PlayerAcc_Stats_GetDuels(challenged) + 1);
+			Ach_Event(ent,"duel");
+			Ach_Event(challenged,"duel");
 
 
 			//Holster their sabers now, until the duel starts (then they'll get auto-turned on to look cool)
@@ -4274,6 +4276,8 @@ void ClientCommand( int clientNum ) {
 
 
 	trap_Argv( 0, cmd, sizeof( cmd ) );
+
+	if (!Q_stricmp(cmd,"dialogueresponse")) { Lmd_TerminalResponse(ent); return; }
 
 	//rww - redirect bot commands
 	if (strstr(cmd, "bot_") && AcceptBotCommand(cmd, ent))

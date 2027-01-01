@@ -4733,6 +4733,10 @@ void ClientDisconnect( int clientNum ) {
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
 	HiRuns_ClientDisconnect(ent);
+	extern void Editor_Disconnect(int slot);
+	Editor_Disconnect(clientNum);
+	Trade_Disconnect(clientNum);
+	Ach_Disconnect(clientNum);
 	SSkills_Reset(ent, qtrue);
 
 	//Lugormod remove buddies and ignores

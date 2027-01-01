@@ -671,7 +671,13 @@ void Cmd_SkillSelect_List(gentity_t *ent, int prof, profSkill_t *parent) {
 			s = "";
 		}
 
-		Disp(ent, va("^%c%-20s %s", c, skill->name, s));
+        if (Lmd_HasPanel(ent))
+            {
+            int current=skill->getValue?skill->getValue(acc,skill):0;
+            trap_SendServerCommand(ent->s.number,va("lmdpanel skill \"%s\" %d %d %d %d",skill->name,current,
+                skill->getValue?skill->levels.max:0,skill->subSkills.count,c=='1'));
+        }
+        Disp(ent, "^%c%-20s %s", c, skill->name, s);
 	}
 
 	if(group) {
@@ -830,7 +836,15 @@ void Cmd_SkillSelect(gentity_t *ent, int prof, profSkill_t *skill, int depth) {
 			level = skill->getValue(acc, skill);
 		}
 
-		Disp(ent, va("^2%s", skill->name));
+        if (Lmd_HasPanel(ent) && depth>0 && skill->getValue && skill->levels.max>skill->levels.min)
+            {
+            int points=Professions_AvailableSkillPoints(acc,prof,skill,NULL);
+            int next=level<skill->levels.max?Professions_SkillCost(skill,level+1)-Professions_SkillCost(skill,level):-1;
+            int refund=skill->levels.canRemove && level>skill->levels.min?
+                Professions_SkillCost(skill,level)-Professions_SkillCost(skill,level-1):-1;
+            trap_SendServerCommand(ent->s.number,va("lmdpanel adjustable %d %d %d %d %d",level,skill->levels.max,points,next,refund));
+        }
+        Disp(ent, "^2%s", skill->name);
 
 		if(skill->subSkills.count > 0) {
 			//Display the help text before the subskill list.

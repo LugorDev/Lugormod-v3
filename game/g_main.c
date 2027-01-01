@@ -5742,6 +5742,7 @@ ContinueThink:
 				}
 			}
 
+			qboolean nativeTerminal=Lmd_TerminalFrame(ent);
 			if((!level.intermissiontime)&&!(ent->client->ps.pm_flags&PMF_FOLLOW) && ent->client->sess.sessionTeam != TEAM_SPECTATOR)
 			{
 				//if (ent->client->ps.isJediMaster) {
@@ -5762,7 +5763,7 @@ ContinueThink:
 					gentity_t *menu = &g_entities[ent->client->Lmd.lmdMenu.entityNum];
 					if (menu && menu->inuse)
 					{
-						if (ent->client->pers.cmd.serverTime > ent->client->Lmd.lmdMenu.lastServerTime)
+						if (!nativeTerminal && ent->client->pers.cmd.serverTime > ent->client->Lmd.lmdMenu.lastServerTime)
 						{
 							if (menu->classname && !Q_stricmp(menu->classname, "lmd_skillshop"))
 							{
@@ -5900,6 +5901,8 @@ ContinueThink:
 	for (i=0 ; i < level.maxclients ; i++, ent++ ) {
 		if ( ent->inuse ) {
 			ClientEndFrame( ent );
+            extern void Lmd_FlowFlush(gentity_t *p);
+            Lmd_FlowFlush(ent);
 		}
 	}
 #ifdef _G_FRAME_PERFANAL
@@ -5909,6 +5912,8 @@ ContinueThink:
 #ifdef _G_FRAME_PERFANAL
 	trap_PrecisionTimer_Start(&timer_GameChecks);
 #endif
+	Trade_Frame();
+	Ach_Frame();
 	Lmd_UpdateModelPrediction();
 	// see if it is time to do a tournement restart
 	CheckTournament();

@@ -259,7 +259,8 @@ static void HiRuns_AbortRun(LmdHiRun_t *run, const char *reason) {
 			continue;
 		}
 		if (reason && reason[0]) {
-			Disp(ent, reason);
+			Disp(ent, "%s",reason);
+			if (Lmd_HasPanel(ent)) trap_SendServerCommand(clientNum,"lmdpanel cancel");
 		}
 		HiRuns_ClearClientState(ent->client);
 	}
@@ -358,7 +359,7 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 		if (index > 0 && index <= (int)HiRunsState.count) {
 			runIndex = index - 1;
 		}
-	} else {
+	} else if ((runIndex = HiRuns_FindIndex(nameOrIndex)) < 0) {
 		int matches = 0;
 		int len = strlen(nameOrIndex);
 		for (unsigned int i = 0; i < HiRunsState.count; i++) {
@@ -371,7 +372,7 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 			Disp(ent, "^3Multiple runs match that name:");
 			for (unsigned int i = 0; i < HiRunsState.count; i++) {
 				if (Q_stricmpn(nameOrIndex, HiRunsState.runs[i].name, len) == 0) {
-					Disp(ent, va("^2%i^3: ^7%s", i + 1, HiRunsState.runs[i].name));
+					Disp(ent, "^2%i^3: ^7%s", i + 1, HiRunsState.runs[i].name);
 				}
 			}
 			return;
@@ -385,7 +386,7 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 
 	LmdHiRun_t *run = HiRuns_GetRun(runIndex);
 	HiRuns_BuildDisplay(run, msg, sizeof(msg));
-	Disp(ent, msg);
+	Disp(ent, "%s", msg);
 }
 
 void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount) {
@@ -449,7 +450,10 @@ void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount
 			ent->client->Lmd.hiRuns.running = qtrue;
 			ent->client->Lmd.hiRuns.pendingStop = qfalse;
 			run->stopRequested[clientNum] = qfalse;
-			Disp(ent, "^5Run started: ^3%s", run->name);
+            if (Lmd_HasPanel(ent))
+                trap_SendServerCommand(clientNum,va("lmdpanel start %d %d",run->startTime,
+                    run->entryCount ? run->entries[0].durationMs : 0));
+            Disp(ent, "^5Run started: ^3%s", run->name);
 		}
 	} else {
 		Disp(player, "^3Waiting for ^2%i^3 more player%s to start.",
@@ -491,6 +495,11 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 		return;
 	}
 
+	// A zero-time result cannot enter the leaderboard. Keep the timer running.
+	if (level.time <= run->startTime) {
+		Disp(player, "^3Timer just started. Trigger the finish again.");
+		return;
+	}
 	run->stopRequested[player->s.number] = qtrue;
 	player->client->Lmd.hiRuns.pendingStop = qtrue;
 
@@ -517,7 +526,9 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 		if (!ent->client) {
 			continue;
 		}
-		Disp(ent, va("^5Run finished: ^3%s ^7- ^2%s", run->name, timeBuf));
+		Disp(ent, "^5Run finished: ^3%s ^7- ^2%s", run->name, timeBuf);
+        if (Lmd_HasPanel(ent)) trap_SendServerCommand(clientNum,va("lmdpanel finish %d",durationMs));
+        Ach_Event(ent,"run");
 		HiRuns_ClearClientState(ent->client);
 	}
 

@@ -340,6 +340,7 @@ void depositMoneyStash(gentity_t *ent){
 	ent->client->ps.eFlags2 &= ~EF2_CANSEE;
 
 	PlayerAcc_Stats_SetStashes(ent, PlayerAcc_Stats_GetStashes(ent) + 1);
+	Ach_Event(ent,"stash");
 
 	PlayerAcc_SetCredits(ent, PlayerAcc_GetCredits(ent) + amount);
 

@@ -731,6 +731,10 @@ void FindIntermissionPoint( void );
 void SetLeader(int team, int client);
 void CheckTeamLeader( int team );
 void G_RunThink (gentity_t *ent);
+#include "Lmd_Achievements.h"
+void Cmd_Trade(gentity_t *p,int unused);
+void Trade_Disconnect(int slot);
+void Trade_Frame(void);
 void Lmd_UpdateModelPrediction(void);
 void Lmd_ModelMovementTrace(trace_t *result, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, int pass, int mask);
 void QDECL G_LogPrintf( const char *fmt, ... );

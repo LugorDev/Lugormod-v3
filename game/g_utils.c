@@ -559,18 +559,13 @@ gentity_t *G_PickTarget (char *targetname)
 	return choice[rand() % num_choices];
 }
 
+void Lmd_FlowFired(gentity_t *source,gentity_t *dest,int reason);
 void GlobalUse(gentity_t *self, gentity_t *other, gentity_t *activator)
 {
-	//RoboPhred
-	//if (!self || (self->flags & FL_INACTIVE))
-	if (!self || ((self->flags & FL_INACTIVE) && Q_stricmp(self->classname, "lmd_gate") != 0))
-		return;
-
-	if (!self->use)
-	{
-		return;
-	}
-	self->use(self, other, activator);
+    if(!self)return;
+    int reason=((self->flags & FL_INACTIVE) && Q_stricmp(self->classname,"lmd_gate"))?1:!self->use?2:0;
+    Lmd_FlowFired(other,self,reason);
+    if(!reason)self->use(self,other,activator);
 }
 
 void G_UseTargets2( gentity_t *ent, gentity_t *activator, const char *string ) {
@@ -590,10 +585,13 @@ void G_UseTargets2( gentity_t *ent, gentity_t *activator, const char *string ) {
 		return;
 	}
 
+	qboolean matched=qfalse;
 	t = NULL;
 	//Disp(activator, va("Debug: %s", string));
 	while ( (t = G_Find (t, FOFS(targetname), string)) != NULL ) {
+		matched=qtrue;
 		if ( t == ent ) {
+            Lmd_FlowFired(ent,t,3);
 			G_Printf ("WARNING: Entity used itself. %s\n", string);
 		} else {
 			//RoboPhred: not needed, GlobalUse does this check
@@ -606,6 +604,7 @@ void G_UseTargets2( gentity_t *ent, gentity_t *activator, const char *string ) {
 			return;
 		}
 	}
+    if(!matched)Lmd_FlowFired(ent,NULL,4);
 }
 /*
 ==============================

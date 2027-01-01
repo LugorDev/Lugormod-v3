@@ -1972,22 +1972,20 @@ target->flags ^= FL_INACTIVE;
 }
 }
 */
-void G_SetActiveState(char* targetstring, qboolean actState)
-{
-    gentity_t* target = NULL;
-    while (NULL != (target = G_Find(target, FOFS(targetname), targetstring)))
-    {
-        target->flags = actState ? (target->flags & ~FL_INACTIVE) : (target->flags | FL_INACTIVE);
-        /*
-        if (actState) {
-        Com_Printf("info: %s (%i) activated.", 
-        target->targetname, target->s.number);
-        } else {
-        Com_Printf("info: %s (%i) deactivated.", 
-        target->targetname, target->s.number);
-        }
-        */
+extern void Lmd_FlowFired(gentity_t *,gentity_t *,int);
+static void FlowSetActive(gentity_t *source,char* targetstring, qboolean actState){
+    if(!targetstring || !*targetstring)return;
+    gentity_t *target=NULL;
+    qboolean found=qfalse;
+    while((target=G_Find(target,FOFS(targetname),targetstring))){
+        found=qtrue;
+        target->flags=actState?(target->flags & ~FL_INACTIVE):(target->flags | FL_INACTIVE);
+        if(source)Lmd_FlowFired(source,target,actState?5:6);
     }
+    if(source && !found)Lmd_FlowFired(source,NULL,4);
+}
+void G_SetActiveState(char* targetstring,qboolean actState){
+    FlowSetActive(NULL,targetstring,actState);
 }
 
 #define ACT_ACTIVE		qtrue
@@ -1997,26 +1995,26 @@ void target_activate_use(gentity_t* self, gentity_t* other, gentity_t* activator
 {
     G_ActivateBehavior(self, BSET_USE);
 
-    G_SetActiveState(self->target, ACT_ACTIVE);
+    FlowSetActive(self,self->target, ACT_ACTIVE);
 
     //RoboPhred
     if (self->target2)
-        G_SetActiveState(self->target2, ACT_ACTIVE);
+        FlowSetActive(self,self->target2, ACT_ACTIVE);
     if (self->target3)
-        G_SetActiveState(self->target3, ACT_ACTIVE);
+        FlowSetActive(self,self->target3, ACT_ACTIVE);
     if (self->target4)
-        G_SetActiveState(self->target4, ACT_ACTIVE);
+        FlowSetActive(self,self->target4, ACT_ACTIVE);
     if (self->target5)
-        G_SetActiveState(self->target5, ACT_ACTIVE);
+        FlowSetActive(self,self->target5, ACT_ACTIVE);
     if (self->target6)
-        G_SetActiveState(self->target6, ACT_ACTIVE);
+        FlowSetActive(self,self->target6, ACT_ACTIVE);
 }
 
 void target_deactivate_use(gentity_t* self, gentity_t* other, gentity_t* activator)
 {
     G_ActivateBehavior(self, BSET_USE);
 
-    G_SetActiveState(self->target, ACT_INACTIVE);
+    FlowSetActive(self,self->target, ACT_INACTIVE);
     /*
     if (g_dontLoadNPC.integer && //Lugormod indeed try to reset
     (g_gametype.integer == GT_FFA ||
@@ -2027,15 +2025,15 @@ void target_deactivate_use(gentity_t* self, gentity_t* other, gentity_t* activat
     */
     //RoboPhred
     if (self->target2)
-        G_SetActiveState(self->target2, ACT_INACTIVE);
+        FlowSetActive(self,self->target2, ACT_INACTIVE);
     if (self->target3)
-        G_SetActiveState(self->target3, ACT_INACTIVE);
+        FlowSetActive(self,self->target3, ACT_INACTIVE);
     if (self->target4)
-        G_SetActiveState(self->target4, ACT_INACTIVE);
+        FlowSetActive(self,self->target4, ACT_INACTIVE);
     if (self->target5)
-        G_SetActiveState(self->target5, ACT_INACTIVE);
+        FlowSetActive(self,self->target5, ACT_INACTIVE);
     if (self->target6)
-        G_SetActiveState(self->target6, ACT_INACTIVE);
+        FlowSetActive(self,self->target6, ACT_INACTIVE);
 }
 
 //FIXME: make these apply to doors, etc too?

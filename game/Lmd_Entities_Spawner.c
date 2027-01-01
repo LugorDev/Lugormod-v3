@@ -240,6 +240,17 @@ void Lmd_Entities_SetSaveable(SpawnData_t *spawnData, qboolean saveable){
 	spawnData->canSave = saveable;
 }
 
+// The workspace serializes pairs as comma-separated tokens. Refuse data
+// that the legacy parser would split differently or truncate on reload.
+qboolean Lmd_Entities_WorkspaceSafe(SpawnData_t *data) {
+    for (unsigned i=0;i<data->keys.count;i++) {
+        KeyPair_t *pair=&data->keys.pairs[i];
+        if (!*pair->key || strpbrk(pair->key,",\"\r\n") || strpbrk(pair->value,"\177\"\r\n") ||
+            strlen(pair->key)>=MAX_STRING_CHARS-1 || strlen(pair->value)>=MAX_STRING_CHARS-1) return qfalse;
+    }
+    return qtrue;
+}
+
 unsigned int Lmd_Entites_GetSpawnstringLen(SpawnData_t *spawnData) {
 	int i, len = 0;
 	for(i = 0; i < spawnData->keys.count; i++){
@@ -261,6 +272,30 @@ void Lmd_Entities_getSpawnstring(SpawnData_t *spawnData, char *buf, int bufSze){
 		Q_strcat(buf, bufSze, tmp);
 		len += tlen;
 	}
+}
+
+// The workspace serializes pairs separately from ordinary /place commands.
+// Decode the reserved byte only after the pair boundaries have been parsed.
+SpawnData_t *Lmd_WorkParse(char *text){
+    SpawnData_t *data=ParseEntitySpawnstring(text);
+    for(unsigned i=0;i<data->keys.count;i++){
+        for(char *p=data->keys.pairs[i].value;*p;p++)if(*p==127)*p=',';
+    }
+    return data;
+}
+
+// Keep commas inside map-authored text distinct from panel field separators.
+void Lmd_EditorFields(SpawnData_t *data,char *out,int size){
+    int n=0;
+    for(unsigned i=0;i<data->keys.count;i++){
+        KeyPair_t *pair=&data->keys.pairs[i];
+        const char *part[]={pair->key,pair->value};
+        for(int j=0;j<2;j++){
+            for(const char *p=part[j];*p && n<size-1;p++)out[n++]=*p==','?127:*p;
+            if(n<size-1)out[n++]=',';
+        }
+    }
+    out[n]=0;
 }
 
 qboolean Lmd_Entities_getSpawnstringKey(SpawnData_t *spawnData, char *key, char *value, int valSze){

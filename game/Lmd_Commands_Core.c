@@ -132,11 +132,23 @@ qboolean Commands_PlayerHasCatgory(gentity_t *ent, cmdCategory_t *category){
 
 qboolean Auths_CanUseCommand(gentity_t *ent, cmdEntry_t *cmd);
 void Auths_CommandUsed(gentity_t *ent, cmdEntry_t *cmd);
+static qboolean PanelReport(gentity_t *ent,const char *name) {
+    static const char *reports[]={"skills","sskills","inventory","bounty","stash",
+        "friends","factions","hiruns","mapents","spawnstring","playerlist","listadmins","myauths","ach","trade","journal"};
+    if (!Lmd_HasPanel(ent)) return qfalse;
+    for (int i=0;i<ARRAY_LEN(reports);i++)
+        if (!Q_stricmp(name,reports[i])) return qtrue;
+    return qfalse;
+}
 qboolean Commands_TryUse(gentity_t *ent, cmdEntry_t *cmd){
 	if(!Auths_PlayerHasCommand(ent, cmd) || !Commands_PlayerCanUseCommand(ent, cmd))
 		return qfalse;
 	if(Auths_CanUseCommand(ent, cmd)) {
-		cmd->func(ent, cmd->iArg);
+        // Delimit synchronous command output for an open client panel.
+        qboolean panel=PanelReport(ent,cmd->name);
+        if (panel) trap_SendServerCommand(ent->s.number,va("lmdpanel begin %s",cmd->name));
+        cmd->func(ent, cmd->iArg);
+        if (panel) trap_SendServerCommand(ent->s.number,"lmdpanel end");
 		Auths_CommandUsed(ent, cmd);
 	}
 	return qtrue;

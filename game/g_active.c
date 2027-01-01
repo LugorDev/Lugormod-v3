@@ -3210,6 +3210,7 @@ void ClientThink_real( gentity_t *ent ) {
 			if(ent->client->Lmd.duel.duelType & DT_BET)
 				PlayerAcc_SetCredits(ent, PlayerAcc_GetCredits(ent) + ent->client->Lmd.duel.duelBet * 2);
 			PlayerAcc_Stats_SetDuelsWon(ent, PlayerAcc_Stats_GetDuelsWon(ent) + 1);
+			Ach_Duel(ent,duelAgainst);
 
 			Com_Printf("info: %s won a duel against %s.\n",ent->client->pers.netname, duelAgainst->client->pers.netname);
 			if (ent->client->Lmd.duel.duelType == 0) {

@@ -10,6 +10,12 @@
 #include "../game/Lmd_Commands_Core.h"
 #include "../game/Lmd_Commands_Auths.h"
 #include "../game/Lmd_HiRuns.h"
+#include "../game/Lmd_Inventory.h"
+void Accounts_Inventory_Register(void);
+void Auths_LoadDefaults(void);
+extern iObjectDef_t Item_Medpack;
+iObject_t *Inventory_LoadObject(iObjectDef_t *def,char *data);
+qboolean Inventory_Player_AquireItem(gentity_t *p,iObject_t *obj);
 #ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
@@ -56,8 +62,15 @@ static char saved[65536];
 static size_t savedLength;
 static int failOpen;
 static int checks;
-static const char *commandArgs[4];
+#include "../game/Lmd_EntityCore.h"
+void Cmd_Achievements(gentity_t *p,int admin);
+void Cmd_Spawnstring_f(gentity_t *ent,int arg);
+void Editor_Disconnect(int slot);
+static const char *terminalInfo="";
+static char panelLog[8192];
+static const char *commandArgs[12];
 static char screens[MAX_CLIENTS][MAX_STRING_CHARS + 32];
+static char lastPrint[MAX_STRING_CHARS + 32];
 #define CHECK(condition) do { checks++; if (!(condition)) { \
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
@@ -75,16 +88,37 @@ static int QDECL mockEngine(int call, ...) {
     case G_ICARUS_FREEENT:
     case G_LOCATE_GAME_DATA:
         break;
+    case G_CVAR_REGISTER:
+    case G_FS_GETFILELIST:
+        break;
+    case G_ARGC: {
+        int count=1;
+        while (count<ARRAY_LEN(commandArgs) && commandArgs[count]) count++;
+        va_end(args);
+        return count;
+    }
     case G_ARGV: {
         int index = va_arg(args, int);
         char *out = va_arg(args, char *);
         int size = va_arg(args, int);
-        Q_strncpyz(out, index < 4 && commandArgs[index] ? commandArgs[index] : "", size);
+        Q_strncpyz(out, index >= 0 && index < ARRAY_LEN(commandArgs) && commandArgs[index] ? commandArgs[index] : "", size);
+        break;
+    }
+    case G_GET_USERINFO: {
+        int slot=va_arg(args,int);
+        char *info=va_arg(args,char*);
+        Q_strncpyz(info,terminalInfo,va_arg(args,int));
         break;
     }
     case G_SEND_SERVER_COMMAND: {
         int client = va_arg(args, int);
         const char *message = va_arg(args, const char *);
+        if (!strncmp(message,"lmdpanel ",9) || !strncmp(message,"jof_dialogue ",13)) {
+            Q_strcat(panelLog,sizeof(panelLog),message);
+            Q_strcat(panelLog,sizeof(panelLog),"\n");
+        }
+        if (!strncmp(message, "print ", 6))
+            Q_strncpyz(lastPrint, message, sizeof(lastPrint));
         if (client >= 0 && client < MAX_CLIENTS && !strncmp(message, "cp ", 3))
             Q_strncpyz(screens[client], message, sizeof(screens[client]));
         break;
@@ -105,10 +139,23 @@ static int QDECL mockEngine(int call, ...) {
         const char *path = va_arg(args, const char *);
         fileHandle_t *handle = va_arg(args, fileHandle_t *);
         int mode = va_arg(args, int);
-        (void)path;
+        if (mode == FS_READ) {
+            if(strstr(path,"/builder/") || !strcmp(path,"prof_titles.txt")){*handle=0;va_end(args);return -1;}
+            CHECK(!strcmp(path, LMD_HIRUNS_FILE));
+            *handle = 2;
+            va_end(args);
+            return (int)savedLength;
+        }
         CHECK(mode == FS_WRITE);
         *handle = failOpen ? 0 : 1;
         if (!failOpen) savedLength = 0;
+        break;
+    }
+    case G_FS_READ: {
+        void *bytes = va_arg(args, void *);
+        int length = va_arg(args, int);
+        CHECK(va_arg(args, int) == 2);
+        memcpy(bytes, saved, min((size_t)length, savedLength));
         break;
     }
     case G_FS_WRITE: {
@@ -332,6 +379,66 @@ static void testPredictionPool(void) {
     level.num_entities = level.maxclients = 0;
 }
 
+static int terminalHits[3];
+static void TestOutput(gentity_t *self,gentity_t *other,gentity_t *player){
+    terminalHits[self->s.number-44]++;
+}
+void lmd_terminal_use(gentity_t*,gentity_t*,gentity_t*);
+void lmd_terminal_interact(gentity_t*,gentity_t*);
+static void TestTerminal(gentity_t *p){
+    level.num_entities=47;
+    level.time+=2000;
+    p->health=100;
+    p->client->sess.sessionTeam=TEAM_FREE;
+    p->client->ps.groundEntityNum=ENTITYNUM_WORLD;
+    p->flags&=~FL_GODMODE;
+    gentity_t *t=&g_entities[43];
+    memset(t,0,sizeof(*t)*4);
+    t->s.number=43;t->inuse=qtrue;t->classname="lmd_terminal";
+    t->use=lmd_terminal_use;t->count=6;t->message="Welcome";
+    t->Lmd.customIndex=2;
+    for(int i=0;i<6;i++)t->GenericStrings[i]="Inspect";
+    char *names[]={"opened","six","global"};
+    t->GenericStrings[7]=names[0];t->target6=names[1];t->GenericStrings[8]=names[2];
+    for(int i=0;i<3;i++){
+        gentity_t *o=&g_entities[44+i];
+        o->classname="target_print";o->targetname=names[i];o->use=TestOutput;
+        o->s.number=44+i;o->inuse=qtrue;
+    }
+    panelLog[0]=0;
+    memset(commandArgs,0,sizeof(commandArgs));
+    lmd_terminal_use(t,p,p);
+    CHECK(!strstr(panelLog,"jof_dialogue") && terminalHits[0]==1);
+    commandArgs[1]="6";
+    lmd_terminal_interact(t,p);
+    CHECK(terminalHits[1]==1 && terminalHits[2]==1);
+    terminalInfo="\\lmdDlg\\1";
+    level.time+=2000;
+    lmd_terminal_use(t,p,p);
+    CHECK(strstr(panelLog,"jof_dialogue begin ") && terminalHits[0]==2);
+    char serial[24];
+    CHECK(sscanf(strstr(panelLog,"jof_dialogue begin "),"jof_dialogue begin %23s",serial)==1);
+    CHECK(strstr(panelLog," 5 496e7370656374") && strstr(panelLog,"jof_dialogue show "));
+    commandArgs[0]="dialogueresponse";commandArgs[1]="0";commandArgs[2]="5";
+    Lmd_TerminalResponse(p);
+    commandArgs[1]=serial;commandArgs[2]="6";Lmd_TerminalResponse(p);
+    CHECK(terminalHits[1]==1 && terminalHits[2]==1);
+    commandArgs[2]="5";Lmd_TerminalResponse(p);Lmd_TerminalResponse(p);
+    CHECK(terminalHits[1]==2 && terminalHits[2]==2);
+    t->spawnflags=4;
+    level.time+=2000;panelLog[0]=0;
+    lmd_terminal_use(t,p,p);
+    CHECK(Lmd_TerminalFrame(p) && (p->flags&FL_GODMODE));
+    CHECK(sscanf(panelLog,"jof_dialogue begin %23s",serial)==1);
+    commandArgs[2]="-1";Lmd_TerminalResponse(p);
+    CHECK(!p->client->Lmd.lmdMenu.entityNum && !(p->flags&FL_GODMODE) && terminalHits[2]==2);
+    level.time+=2000;
+    lmd_terminal_use(t,p,p);
+    CHECK(Lmd_TerminalFrame(p));
+    level.time+=90001;
+    CHECK(!Lmd_TerminalFrame(p) && !(p->flags&FL_GODMODE));
+}
+
 int main(void) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(reportException);
@@ -349,21 +456,33 @@ int main(void) {
     meleePlayer.stats[STAT_PROFESSION] = PROF_JEDI;
     meleePlayer.weapon = WP_MELEE;
     BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
-    CHECK(meleeState.eType == ET_PLAYER && meleeState.userInt3 == 1);
+    CHECK(meleeState.eType == ET_PLAYER && meleeState.userInt3 == 0);
+    meleePlayer.stats[STAT_WEAPONS] = (1 << WP_MELEE) | (1 << WP_SABER);
+    BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
+    CHECK(meleeState.userInt3 == 1);
     meleePlayer.weapon = WP_SABER;
     BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 100, qfalse);
     CHECK(meleeState.userInt3 == 0);
     meleePlayer.weapon = WP_MELEE;
     BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 200, qfalse);
     CHECK(meleeState.userInt3 == 1);
+    meleePlayer.stats[STAT_WEAPONS] &= ~(1 << WP_SABER);
+    BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 300, qfalse);
+    CHECK(meleeState.userInt3 == 0);
+    meleePlayer.stats[STAT_WEAPONS] |= (1 << WP_SABER);
     meleePlayer.stats[STAT_PROFESSION] = PROF_MERC;
     BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
     CHECK(meleeState.userInt3 == 0);
     level.time = 1000;
     lmd_accBaseDays.integer = 100000;
     lmd_accMaxDays.integer = 0;
+    extern void Accounts_Auths_Register(void);
+    Accounts_Auths_Register();
     Accounts_Prof_Register();
     Accounts_Stats_Register();
+    Accounts_Inventory_Register();
+    Ach_Register();
+    Ach_Init();
     Accounts_CustomSkills_Register();
 
     char legacy[] = "id: 101\nname: Legacy\npassword: example\ncredits: 12345\n"
@@ -378,7 +497,27 @@ int main(void) {
     CHECK(Accounts_Prof_GetLevel(acc) == 27);
     CHECK(Accounts_Stats_GetKills(acc) == 19);
     CHECK(!strcmp(Accounts_Custom_GetValue(acc, "test"), "unlocked"));
+    gclient_t achClient={0};
+    gentity_t *tester=&g_entities[0];
+    tester->client=&achClient;
+    tester->inuse=qtrue;
+    achClient.pers.connected=CON_CONNECTED;
+    achClient.pers.Lmd.account=acc;
+    achClient.pers.Lmd.character=Account_GetActiveCharacter(acc);
+    level.maxclients=1;
+    Ach_Frame();
+    Ach_Event(tester,"run");
+    Ach_Event(tester,"run");
+    tester->flags |= FL_GODMODE;
+    Ach_Event(tester,"run");
+    tester->flags &= ~FL_GODMODE;
     CHECK(Accounts_SaveChecked(acc));
+    CHECK(strstr(saved,"kill_2 19 0") && strstr(saved,"run_2 2 0"));
+    CHECK(strstr(saved,"sys_import 1") && strstr(saved,"kill_1 1 "));
+    CHECK(Accounts_GetCredits(acc)==12345);
+    Ach_Disconnect(0);
+    memset(tester,0,sizeof(*tester));
+    level.maxclients=0;
     CHECK(strstr(saved, "[character]\n") != NULL);
     char roundtrip[sizeof(saved)];
     strcpy(roundtrip, saved);
@@ -406,6 +545,7 @@ int main(void) {
     CHECK(Account_NewCharacter(copy, "Third") != NULL);
     CHECK(Account_NewCharacter(copy, "Fourth") == NULL);
     CHECK(Accounts_SaveChecked(copy));
+    CHECK(strstr(saved,"kill_2 19 0") && strstr(saved,"run_2 2 0"));
     CHECK(strstr(saved, "Second") && strstr(saved, "Third"));
     strcpy(roundtrip, saved);
     id = strstr(roundtrip, "102");
@@ -604,7 +744,205 @@ int main(void) {
     HiRuns_TimerStart(&g_entities[0], "disconnect-regression", 1);
     CHECK(client.Lmd.hiRuns.running);
     HiRuns_ClientDisconnect(&g_entities[0]);
-    g_entities[0].client = NULL;
+    Q_strncpyz(client.pers.netname, "Runner", sizeof(client.pers.netname));
+    HiRuns_TimerStart(&g_entities[0], "course", 1);
+    HiRuns_TimerStop(&g_entities[0], "course");
+    CHECK(client.Lmd.hiRuns.running);
+    level.time += 12345;
+    HiRuns_TimerStop(&g_entities[0], "course");
+    CHECK(!client.Lmd.hiRuns.running);
+    CHECK(strstr(saved, "run: \"course\" 12345 \"Runner\""));
+    HiRuns_TimerStart(&g_entities[0], "course2", 1);
+    HiRuns_Show(&g_entities[0], "course");
+    CHECK(strstr(lastPrint, "0:12.345"));
+    HiRuns_Show(&g_entities[0], "cour");
+    CHECK(strstr(lastPrint, "course2"));
+    HiRuns_ClientDisconnect(&g_entities[0]);
+    Q_strncpyz(saved, "run: \"Team Trial\" 32100 \"A + B\"\nrun: \"Team Trial\" 10000 \"C + D\"\n", sizeof(saved));
+    savedLength = strlen(saved);
+    HiRuns_Load();
+    HiRuns_Show(&g_entities[0], "Team Trial");
+    CHECK(strstr(lastPrint, "0:10.000") && strstr(lastPrint, "0:32.100"));
+    CHECK(strstr(lastPrint, "C + D") && strstr(lastPrint, "A + B"));
+    CHECK(strstr(lastPrint, "C + D") < strstr(lastPrint, "A + B"));
+    // Journal pauses retain progress. Claiming twice never duplicates credits.
+    static gclient_t testClients[2];
+    Auths_LoadDefaults();
+    level.maxclients=2;
+    Account_SetActiveCharacter(copy,first);
+    for (int i=0;i<2;i++) {
+        gentity_t *p=&g_entities[i];
+        memset(p,0,sizeof(*p));
+        p->s.number=i;
+        p->health=100;
+        p->inuse=qtrue;
+        p->client=&testClients[i];
+        p->client->pers.connected=CON_CONNECTED;
+        Account_t *a=i?copy:acc;
+        p->client->pers.Lmd.account=a;
+        p->client->pers.Lmd.character=Account_GetActiveCharacter(a);
+        Accounts_SetCredits(a,1000);
+    }
+    gentity_t *a=&g_entities[0],*b=&g_entities[1];
+    commandArgs[1]="start"; commandArgs[2]="sprint";
+    Cmd_Journal(a,0);
+    Ach_Event(a,"run");
+    commandArgs[1]="pause"; Cmd_Journal(a,0);
+    Ach_Event(a,"run");
+    commandArgs[1]="claim"; Cmd_Journal(a,0);
+    CHECK(Accounts_GetCredits(acc)==1000);
+    commandArgs[1]="start"; Cmd_Journal(a,0);
+    Ach_Event(a,"run");
+    commandArgs[1]="claim"; Cmd_Journal(a,0); Cmd_Journal(a,0);
+    CHECK(Accounts_GetCredits(acc)==1100);
+    CHECK(Accounts_SaveChecked(acc) && strstr(saved,"sys_q_sprint"));
+    // Both sides must accept the same revision, even after a counteroffer.
+    commandArgs[1]="offer"; commandArgs[2]="1"; commandArgs[3]="200";
+    Cmd_Trade(a,0);
+    CHECK(strstr(lastPrint,"Trade #1"));
+    commandArgs[1]="accept"; commandArgs[2]="1"; commandArgs[3]=NULL;
+    Cmd_Trade(a,0);
+    commandArgs[1]="offer"; commandArgs[2]="0"; commandArgs[3]="30";
+    Cmd_Trade(b,0);
+    commandArgs[1]="accept"; commandArgs[2]="1"; commandArgs[3]=NULL;
+    Cmd_Trade(a,0);
+    commandArgs[2]="2"; Cmd_Trade(b,0);
+    CHECK(Accounts_GetCredits(acc)==1100);
+    Cmd_Trade(a,0); Cmd_Trade(a,0);
+    CHECK(Accounts_GetCredits(acc)==930 && Accounts_GetCredits(copy)==1170);
+    level.time+=2200;
+    char itemData[]="";
+    iObject_t *pack=Inventory_LoadObject(&Item_Medpack,itemData);
+    CHECK(Inventory_Player_AquireItem(a,pack));
+    commandArgs[1]="offer"; commandArgs[2]="1"; commandArgs[3]="0"; commandArgs[4]="0";
+    pack->fields.noGive=qtrue; Cmd_Trade(a,0);
+    CHECK(strstr(lastPrint,"non-transferable"));
+    pack->fields.noGive=qfalse;
+    commandArgs[5]=va("%d",pack->tradeSerial+1);
+    Cmd_Trade(a,0);
+    CHECK(strstr(lastPrint,"Item changed") && pack->holder==a);
+    commandArgs[5]=va("%d",pack->tradeSerial);
+    Cmd_Trade(a,0);
+    commandArgs[5]=NULL;
+    commandArgs[1]="accept"; commandArgs[2]="3"; commandArgs[3]=commandArgs[4]=NULL;
+    Cmd_Trade(b,0); Cmd_Trade(a,0);
+    CHECK(pack->holder==b && Inventory_Player_GetInventory(a)->count==0);
+    CHECK(Inventory_Player_GetInventory(b)->objects[0]==pack);
+    level.time+=2200;
+    commandArgs[1]="offer"; commandArgs[2]="1"; commandArgs[3]="100";
+    Cmd_Trade(a,0);
+    commandArgs[1]="accept"; commandArgs[2]="4"; commandArgs[3]=NULL;
+    Cmd_Trade(b,0);
+    Accounts_SetCredits(acc,30); Cmd_Trade(a,0);
+    CHECK(Accounts_GetCredits(acc)==30 && Accounts_GetCredits(copy)==1170);
+    // Real panel commands and server-owned entity snapshots, no map or disk.
+    memset(commandArgs,0,sizeof(commandArgs));
+    commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
+    Cmd_Achievements(a,0);
+    level.num_entities=43;
+    char *data[]={
+        "classname,lmd_terminal,cmd,Enter,cmd2,Exit,target2,gate,targetname,menu,",
+        "classname,lmd_playercheck,targetname,gate,target,menu,",
+        "classname,target_print,message,Denied,"
+    };
+    for(int i=0;i<3;i++){
+        gentity_t *obj=&g_entities[40+i];
+        memset(obj,0,sizeof(*obj));
+        obj->s.number=40+i;
+        obj->inuse=qtrue;
+        obj->classname=i==0?"lmd_terminal":i==1?"lmd_playercheck":"target_print";
+        obj->targetname=i==0?"menu":i==1?"gate":NULL;
+        obj->Lmd.spawnData=ParseEntitySpawnstring(data[i]);
+        obj->count=2;
+        VectorSet(obj->r.currentOrigin,100+200*i,0,0);
+    }
+    VectorClear(a->r.currentOrigin);
+    commandArgs[1]="panel";commandArgs[2]="check";commandArgs[3]="0";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"Loop-"));
+    panelLog[0]=0;
+    commandArgs[2]="near";commandArgs[4]="256";commandArgs[5]="0";commandArgs[6]="terminal";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel result 0 40 ") && strstr(panelLog,"lmdpanel results 0 1"));
+    panelLog[0]=0;
+    commandArgs[2]="select";commandArgs[3]="40";commandArgs[4]=commandArgs[5]=commandArgs[6]=NULL;
+    Cmd_Spawnstring_f(a,0);
+    char rev[24];
+    CHECK(strstr(panelLog,"lmdpanel entity 40 "));
+    CHECK(sscanf(strstr(panelLog,"lmdpanel entity 40 "),"lmdpanel entity 40 %23s",rev)==1);
+    commandArgs[2]="work";commandArgs[3]=rev;commandArgs[4]="flow";commandArgs[5]="0";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel flow 1 3 ") && strstr(panelLog,"target2 2 1") &&
+          strstr(panelLog,"lmdpanel node 2 42 3"));
+    commandArgs[4]="connect";commandArgs[5]="1";commandArgs[6]="0";commandArgs[7]="0";commandArgs[8]="1";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"already leads back"));
+    Lmd_Entities_setSpawnstringKey(g_entities[42].Lmd.spawnData,"targetname","rename");
+    commandArgs[4]="connect";commandArgs[5]="1";commandArgs[6]="1";commandArgs[7]="1";commandArgs[8]="2";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"#42 changed") && strstr(panelLog,"(empty) -> rename"));
+    char key[64];
+    CHECK(!Lmd_Entities_getSpawnstringKey(g_entities[41].Lmd.spawnData,"target2",key,sizeof(key)));
+    CHECK(Lmd_Entities_getSpawnstringKey(g_entities[42].Lmd.spawnData,"targetname",key,sizeof(key)) && !strcmp(key,"rename"));
+    Auths_AddAccAuthfile(acc,Auths_GetFile("1"));
+    // A chain spanning several graph windows must still reject a loop.
+    char relayNames[23][24];
+    level.num_entities=66;
+    for(int i=0;i<23;i++){
+        gentity_t *r=&g_entities[43+i];
+        memset(r,0,sizeof(*r));r->s.number=43+i;r->inuse=qtrue;r->classname="target_relay";
+        Com_sprintf(relayNames[i],24,"relay%d",i);
+        r->targetname=relayNames[i];
+        r->Lmd.spawnData=ParseEntitySpawnstring(va("classname,target_relay,targetname,relay%d,target,relay%d,",i,i+1));
+    }
+    Lmd_Entities_setSpawnstringKey(g_entities[41].Lmd.spawnData,"target2","relay0");
+    Lmd_Entities_setSpawnstringKey(g_entities[65].Lmd.spawnData,"target","menu");
+    Lmd_Entities_setSpawnstringKey(g_entities[65].Lmd.spawnData,"lmd_builder","789");
+    memset(commandArgs,0,sizeof(commandArgs));
+    commandArgs[0]="spawnstring";commandArgs[1]="panel";commandArgs[2]="work";commandArgs[3]=rev;
+    commandArgs[4]="flow";commandArgs[5]="0";commandArgs[6]="2";
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel window 2 2 3"));
+    commandArgs[4]="watch";commandArgs[5]="2";commandArgs[6]="live";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel watching 2"));
+    extern void Lmd_FlowFired(gentity_t*,gentity_t*,int);
+    extern void Lmd_FlowFlush(gentity_t*);
+    for(int i=43;i<65;i++)Lmd_FlowFired(&g_entities[i],&g_entities[i+1],0);
+    Lmd_FlowFired(&g_entities[65],NULL,4);
+    Lmd_FlowFlush(a);level.time+=150;Lmd_FlowFlush(a);
+    CHECK(strstr(panelLog,"lmdpanel events 2 0 43 44 0 ") && strstr(panelLog," 65 -1 4 "));
+    commandArgs[4]="flow";commandArgs[5]="43";commandArgs[6]="0";
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel node 1 43 "));
+    commandArgs[4]="connect";commandArgs[5]="3";commandArgs[6]="0";commandArgs[7]="0";commandArgs[8]="1";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"already leads back"));
+    commandArgs[2]="check";commandArgs[3]="0";commandArgs[4]=NULL;
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel results 0 26"));
+    level.time+=1000;
+    commandArgs[2]="near";commandArgs[4]="-1";commandArgs[5]="0";commandArgs[6]="relay";commandArgs[7]="789";commandArgs[8]=NULL;
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel result 0 65 ") && strstr(panelLog,"@789") && strstr(panelLog,"results 0 1"));
+    commandArgs[7]="-1";panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"results 0 22"));
+    extern void Lmd_EditorFields(SpawnData_t *,char *,int);
+    extern SpawnData_t *Lmd_WorkParse(char *);
+    char text[512],value[128];
+    Lmd_Entities_setSpawnstringKey(g_entities[65].Lmd.spawnData,"message","Welcome, friend");
+    Lmd_EditorFields(g_entities[65].Lmd.spawnData,text,sizeof(text));
+    SpawnData_t *encodedCopy=Lmd_WorkParse(text);
+    CHECK(Lmd_Entities_getSpawnstringKey(encodedCopy,"message",value,sizeof(value)) && !strcmp(value,"Welcome, friend"));
+    removeSpawnstring(encodedCopy);
+    for(int i=43;i<66;i++){
+        removeSpawnstring(g_entities[i].Lmd.spawnData);
+        memset(&g_entities[i],0,sizeof(gentity_t));
+    }
+    TestTerminal(a);
+    Editor_Disconnect(0);
+    for(int i=40;i<=42;i++) removeSpawnstring(g_entities[i].Lmd.spawnData);
+    g_entities[0].client=g_entities[1].client=NULL;
 
     printf("Passed %d checks.\n", checks);
     return 0;

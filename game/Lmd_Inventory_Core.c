@@ -181,6 +181,9 @@ iObjectList_t *Inventory_Player_GetInventory(gentity_t *player) {
 iObject_t *Inventory_NewObject(iObjectDef_t *objDef) {
 	iObject_t *obj = (iObject_t *)G_Alloc(sizeof(iObject_t));
 
+	static int serial;
+	if (++serial > 999999999) serial = 1;
+	obj->tradeSerial = serial;
 	obj->def = objDef;
 	obj->data = G_Alloc(objDef->dataSize);
 	memset(obj->data, 0, objDef->dataSize);
@@ -461,7 +464,8 @@ qboolean Inventory_SetupSpawner(gentity_t *ent){
 	return qtrue;
 }
 
-void Cmd_Inventory_ListCatagory(gentity_t *ent, iObjectList_t *inventory, iObjectCatagory_t *category, char *name, int *offset, int *count){
+void Cmd_Inventory_ListCatagory(gentity_t *ent, iObjectList_t *inventory, iObjectCatagory_t *category, char *name, int *offset, int *count, qboolean sendSlots){
+	char slots[768] = "lmdpanel slots";
 	int i;
 	iObject_t *obj;
 	char descr[MAX_STRING_CHARS];
@@ -489,10 +493,12 @@ void Cmd_Inventory_ListCatagory(gentity_t *ent, iObjectList_t *inventory, iObjec
 		else
 			descr[0] = 0;
 		if((*count) > 0) {
+			if (sendSlots) Q_strcat(slots, sizeof(slots), va(" %d %d", i, obj->tradeSerial));
 			Disp(ent, va("^5%-5i    ^2%-25s ^3%s", i, obj->fields.name, descr));
 		}
 		(*count)--;
 	}
+	if (sendSlots) trap_SendServerCommand(ent->s.number, slots);
 }
 
 void Cmd_Inventory_List(gentity_t *ent, iObjectList_t *inventory, int argnum) {
@@ -528,7 +534,9 @@ void Cmd_Inventory_List(gentity_t *ent, iObjectList_t *inventory, int argnum) {
 	if(offset < 0)
 		offset = 0;
 	Disp(ent, "^5Index    ^2Name                      ^3Info");
-	Cmd_Inventory_ListCatagory(ent, inventory, category, name, &offset, &count);
+	trap_Argv(argnum + 2, arg, sizeof(arg));
+	Cmd_Inventory_ListCatagory(ent, inventory, category, name, &offset, &count,
+		!Q_stricmp(arg, "slots") && Lmd_HasPanel(ent));
 	if(count >= 0)
 		Disp(ent, va("^2%i^3 item%s displayed.", 25 - count, (count != 24)?"s":""));
 	if(count < 0) {
