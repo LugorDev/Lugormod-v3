@@ -167,7 +167,8 @@ static qboolean RescueSafe(const vec3_t pos,int slot){
     if(n>=ARRAY_LEN(hits))return qfalse;
     for(int k=0;k<n;k++){
         gentity_t *e=&g_entities[hits[k]];
-        if(e->classname && (!Q_stricmp(e->classname,"trigger_hurt") || !Q_stricmp(e->classname,"trigger_teleport")))return qfalse;
+        if(e->classname && (!Q_stricmp(e->classname,"trigger_hurt") || !Q_stricmp(e->classname,"trigger_teleport")) &&
+           trap_EntityContact(lo,hi,e))return qfalse;
     }
     return qtrue;
 }
@@ -196,17 +197,44 @@ static qboolean RescuePull(gentity_t *p,gentity_t *body){
     trap_LinkEntity(body);
     return qtrue;
 }
-static qboolean RescueRoom(gentity_t *body,vec3_t pos){
+static qboolean RescueSpot(int slot,const vec3_t start,vec3_t pos){
     trace_t tr;
-    int slot=body->s.number;
     vec3_t floor;
-    VectorCopy(body->client->ps.origin,pos);
-    VectorCopy(pos,floor);floor[2]-=12;
-    trap_Trace(&tr,pos,playerMins,playerMaxs,floor,slot,MASK_PLAYERSOLID);
+    VectorCopy(start,floor);floor[2]-=16;
+    trap_Trace(&tr,start,playerMins,playerMaxs,floor,slot,MASK_PLAYERSOLID);
     if(tr.startsolid || tr.allsolid || tr.fraction==1 || tr.plane.normal[2]<.7f ||
         tr.entityNum<MAX_CLIENTS)return qfalse;
     VectorCopy(tr.endpos,pos);
-    return RescueSafe(pos,slot);
+    // A floor hit at fraction zero ends OpenJK's trace before entity tests.
+    trap_Trace(&tr,pos,playerMins,playerMaxs,pos,slot,MASK_PLAYERSOLID);
+    return !tr.startsolid && !tr.allsolid && tr.fraction==1 && RescueSafe(pos,slot);
+}
+static qboolean RescueRoom(gentity_t *body,vec3_t pos){
+    static const float dirs[][2]={{1,0},{-1,0},{0,1},{0,-1},
+        {.7071f,.7071f},{-.7071f,.7071f},{.7071f,-.7071f},{-.7071f,-.7071f}};
+    const float *origin=body->client->ps.origin;
+    int slot=body->s.number;
+    if(RescueSpot(slot,origin,pos))return qtrue;
+
+    // Sweep the prone hull so the fallback cannot cross walls. Only ignore
+    // players during this sweep. Each destination needs full standing room.
+    vec3_t start,end,high={15,15,-8};
+    trace_t tr;
+    VectorCopy(origin,start);start[2]+=1;
+    trap_Trace(&tr,origin,playerMins,high,start,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
+    if(tr.startsolid || tr.allsolid || tr.fraction<1)return qfalse;
+    if(RescueSpot(slot,start,pos))return qtrue;
+    for(int radius=10;radius<=40;radius+=10){
+        for(int k=0;k<ARRAY_LEN(dirs);k++){
+            VectorCopy(start,end);
+            end[0]+=radius*dirs[k][0];
+            end[1]+=radius*dirs[k][1];
+            trap_Trace(&tr,start,playerMins,high,end,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
+            if(!tr.startsolid && !tr.allsolid && tr.fraction==1 && RescueSpot(slot,end,pos))
+                return qtrue;
+        }
+    }
+    return qfalse;
 }
 static void RescueUpdate(int i){
     rescue_t *s=&rescues[i];
