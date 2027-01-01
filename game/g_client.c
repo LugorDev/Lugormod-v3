@@ -2132,6 +2132,10 @@ void SetupGameGhoul2Model(gentity_t *ent, char *modelname, char *skinName)
 	char		GLAName[MAX_QPATH];
 	vec3_t	tempVec = {0,0,0};
 
+	// Model setup needs client state throughout. Keep any existing instance intact.
+	if (!ent || !ent->client || !modelname)
+		return;
+
 	// First things first.  If this is a ghoul2 model, then let's make sure we demolish this first.
 	if (ent->ghoul2 && trap_G2_HaveWeGhoul2Models(ent->ghoul2))
 	{

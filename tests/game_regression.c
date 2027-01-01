@@ -1,6 +1,7 @@
 // Exercises real account parsing/serialization and target logic through a mock
 // engine syscall boundary. No server data or external files are read or written.
 #include "../game/g_local.h"
+#include "../game/bg_vehicles.h"
 #include "../game/Lmd_Professions.h"
 #include "../game/Lmd_Accounts_Core.h"
 #include "../game/Lmd_Accounts_CustomSkills.h"
@@ -495,11 +496,63 @@ static void TestTerminal(gentity_t *p){
     CHECK(!Lmd_TerminalFrame(p) && !(p->flags&FL_GODMODE));
 }
 
+static void testVehicleState(void) {
+    extern void G_SetSpeederVehicleFunctions(vehicleInfo_t *);
+    extern void SetupGameGhoul2Model(gentity_t *, char *, char *);
+    extern void NPC_Spawn_Tjo(gentity_t *);
+    static vehicleInfo_t info;
+    static Vehicle_t vehicle;
+    static bgEntity_t parent, pilot;
+    static playerState_t state, rider;
+    static gentity_t orphan;
+    vec3_t angles={0,0,0};
+    G_SetSpeederVehicleFunctions(&info);
+    vehicle.m_pVehicleInfo=&info;
+    vehicle.m_vOrientation=angles;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    vehicle.m_pParentEntity=&parent;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    parent.playerState=&state;
+    vehicle.m_pPilot=&pilot;
+    vehicle.m_fTimeModifier=1;
+    info.speedMax=100;
+    info.turningSpeed=10;
+    state.speed=100;
+    state.viewangles[YAW]=30;
+    info.ProcessOrientCommands(&vehicle);
+    CHECK(angles[YAW]>0);
+    pilot.playerState=&rider;
+    rider.viewangles[YAW]=-30;
+    info.ProcessOrientCommands(&vehicle);
+    CHECK(angles[YAW]<1);
+    vehicle.m_vOrientation=NULL;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    vehicle.m_vOrientation=angles;
+    vehicle.m_pVehicleInfo=NULL;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    orphan.s.number=MAX_CLIENTS;
+    orphan.ghoul2=&orphan;
+    SetupGameGhoul2Model(&orphan,"kyle",NULL);
+    CHECK(orphan.ghoul2==&orphan);
+    orphan.ghoul2=NULL;
+    orphan.alt_fire=qtrue;
+    NPC_Spawn_Tjo(&orphan);
+    CHECK(!orphan.NPC_type && !orphan.nextthink);
+    orphan.NPC_type="";
+    NPC_Spawn_Tjo(&orphan);
+    CHECK(!orphan.nextthink);
+}
+
 int main(void) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(reportException);
 #endif
     dllEntry(mockEngine);
+    testVehicleState();
     testModelGeometry();
     testModelPrediction();
     testModelLessPrediction();
