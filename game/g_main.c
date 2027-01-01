@@ -398,7 +398,7 @@ vmCvar_t lmd_allowEmptyHostname;
 //vmCvar_t lmd_enableUnsafeCvars;
 
 vmCvar_t lmd_enableCorpseDrag;
-vmCvar_t lmd_rescue;
+vmCvar_t lmd_rescue, lmd_rescueTime, lmd_reviveTime;
 #include "Lmd_Rescue.inc"
 
 vmCvar_t lmd_rewardcr_kill;
@@ -650,6 +650,12 @@ static cvarTable_t		gameCvarTable[] = {
 
 	{ &lmd_rescue, "lmd_rescue", "0", CVAR_ARCHIVE, 0, qtrue, qfalse,
 		"Enable player rescue, dragging and revival in FFA and Team FFA.",
+	},
+	{ &lmd_rescueTime, "lmd_rescueTime", "60", CVAR_ARCHIVE, 0, qtrue, qfalse,
+		"Seconds available to begin rescue (0.1 to 3600). Paused during aid, limited by forced respawn.",
+	},
+	{ &lmd_reviveTime, "lmd_reviveTime", "8", CVAR_ARCHIVE, 0, qtrue, qfalse,
+		"Seconds to hold Use to revive, including while dragging (0.1 to 3600).",
 	},
 	{ &lmd_enableCorpseDrag, "lmd_enableCorpseDrag", "0", CVAR_ARCHIVE, 0, qtrue, qfalse,
 		"Experimental.  Enable dragging corpses with the use key.",
@@ -5920,7 +5926,7 @@ ContinueThink:
 #endif
 	Trade_Frame();
 	Ach_Frame();
-	RescueFrame();
+	Rescue_Frame();
 	Lmd_UpdateModelPrediction();
 	// see if it is time to do a tournement restart
 	CheckTournament();

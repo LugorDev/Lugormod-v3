@@ -228,6 +228,8 @@ void Ach_Register(void) {
 void Ach_Init(void) {
     memset(sessions,0,sizeof(sessions));
     trap_Cvar_Register(&protocol,"lmdAch","1",CVAR_SERVERINFO|CVAR_ROM);
+    static vmCvar_t rescueProtocol;
+    trap_Cvar_Register(&rescueProtocol,"lmdRescueVersion","5",CVAR_SERVERINFO|CVAR_ROM);
     Reload();
 }
 qboolean Lmd_HasPanel(gentity_t *p) {
@@ -538,6 +540,8 @@ void Cmd_Achievements(gentity_t *p,int admin) {
         if(s->rescue && !strcmp(value,"res2"))s->rescue=2;
         trap_Argv(7,value,sizeof(value));
         if(s->rescue==2 && !strcmp(value,"res3"))s->rescue=3;
+        trap_Argv(8,value,sizeof(value));
+        if(s->rescue==3 && !strcmp(value,"res4"))s->rescue=4;
         HiRuns_SyncTimer(p);
         s->hudCharacter=NULL;
         s->ready=s->catalog=qfalse;

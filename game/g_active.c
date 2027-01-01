@@ -2934,7 +2934,8 @@ void ClientThink_real( gentity_t *ent ) {
 			client->ps.speed *= bgSiegeClasses[client->siegeClass].speed;
 		}
 
-		if (Rescue_Busy(ent->s.number)) client->ps.speed *= 0.4f;
+		// Stay below the 185 units/sec body pull rate even with speed bonuses.
+		if (Rescue_Busy(ent->s.number)) client->ps.speed = min(160, client->ps.speed * 0.4f);
 		if (client->bodyGrabIndex != ENTITYNUM_NONE)
 		{ //can't go nearly as fast when dragging a body around
 			client->ps.speed *= 0.2f;

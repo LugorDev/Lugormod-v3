@@ -3,11 +3,21 @@
 // One rescue per live client slot. Reset on spawn, disconnect and map init.
 // partner is slot+1. The downed side owns consent and the deadline.
 enum { R_OFF, R_CALL, R_WAIT, R_MARK, R_NEAR, R_DRAG, R_PULL, R_AID, R_RECEIVE, R_BLOCK, R_HIT, R_UP, R_SAVED, R_DEAD };
-enum { RESCUE_TIME=20000, AID_TIME=3000, AID_POSE_DELAY=300 };
+enum { AID_POSE_DELAY=300 };
+
+// Sample durations once so a cvar change never moves an active deadline.
+static int RescueDuration(float seconds,int fallback){
+    if(!(seconds>0))return fallback;
+    return (int)(Com_Clamp(.1f,3600.f,seconds)*1000.f+.5f);
+}
+static int RescueForcedDeadline(const gclient_t *cl){
+    if(!cl || cl->respawnTime<=0 || g_forcerespawn.integer<=0)return 0;
+    long long end=cl->respawnTime+1000LL*g_forcerespawn.integer;
+    return end>2147483647LL?2147483647:(int)end;
+}
 typedef struct {
-    int until,partner,start,lastCmd,notice,noticeUntil,lastMode,lastPeer,nextHud;
+    int diedAt,until,pausedMs,partner,start,holdMs,lastCmd,notice,noticeUntil,lastMode,lastPeer,nextHud,nextPick;
     qboolean consent,drag,pressed,consume,respawnHeld;
-    vec3_t anchor;
 } rescue_t;
 static rescue_t rescues[MAX_CLIENTS];
 static int nextRescueScan;
@@ -29,12 +39,23 @@ static void RescueNotice(int i,int mode){
     rescues[i].notice=mode;
     rescues[i].noticeUntil=level.time+1400;
 }
+// Preserve the remaining window, including between the last frame and
+// an interruption. Move its origin too so the HUD fraction stays constant.
+static void RescueRefreshWindow(rescue_t *patient){
+    if(!patient->pausedMs)return;
+    int end=level.time>2147483647-patient->pausedMs?2147483647:level.time+patient->pausedMs;
+    patient->diedAt+=end-patient->until;
+    patient->until=end;
+}
 static void RescueRelease(int i){
     rescue_t *s=&rescues[i];
     int j=s->partner-1;
     if(j<0)return;
     s->partner=s->start=s->drag=0;
     if(rescues[j].partner==i+1){
+        rescue_t *patient=s->until?s:&rescues[j];
+        RescueRefreshWindow(patient);
+        patient->pausedMs=0;
         rescues[j].partner=rescues[j].start=rescues[j].drag=0;
     }
     int helper=s->until?j:i;
@@ -67,14 +88,16 @@ void Rescue_Death(gentity_t *p,int mod){
        mod==MOD_TRIGGER_HURT || mod==MOD_LAVA || mod==MOD_SLIME || mod==MOD_WATER ||
        mod==MOD_FALLING || p->client->noCorpse)return;
     rescue_t *s=&rescues[i];
-    s->until=level.time+RESCUE_TIME;
+    s->diedAt=level.time;
+    int window=RescueDuration(lmd_rescueTime.value,60000);
+    s->until=level.time>2147483647-window?2147483647:level.time+window;
     s->consent=g_gametype.integer==GT_TEAM;
     s->pressed=!!(p->client->pers.cmd.buttons&BUTTON_USE);
     s->respawnHeld=!!(p->client->pers.cmd.buttons&(BUTTON_ATTACK|BUTTON_USE_HOLDABLE));
 }
 void Rescue_Hurt(gentity_t *p){
     int i=p->s.number;
-    if(i<0 || i>=MAX_CLIENTS || !rescues[i].partner || rescues[i].until || rescues[i].drag)return;
+    if(i<0 || i>=MAX_CLIENTS || !rescues[i].partner || rescues[i].until)return;
     RescueRelease(i);
     RescueNotice(i,R_HIT);
 }
@@ -134,13 +157,18 @@ void Rescue_Input(gentity_t *p,usercmd_t *cmd){
         cmd->buttons&=~BUTTON_USE;
         return;
     }
-    if(tap && !s->partner && !s->consume && !(cmd->buttons&(BUTTON_ATTACK|BUTTON_ALT_ATTACK|BUTTON_TALK))){
+    // A held Use can acquire a casualty as soon as aim and consent line up.
+    // Once acquired, interruptions still require a fresh press.
+    if(use && (tap || level.time>=s->nextPick) && !s->partner && !s->consume &&
+       !(cmd->buttons&(BUTTON_ATTACK|BUTTON_ALT_ATTACK|BUTTON_TALK))){
+        s->nextPick=level.time+100;
         int j=RescuePick(p,qtrue);
         if(j>=0){
             s->partner=j+1;rescues[j].partner=i+1;
+            rescues[j].pausedMs=rescues[j].until-level.time;
             s->consume=qtrue;s->start=level.time;
+            s->holdMs=RescueDuration(lmd_reviveTime.value,8000);
             s->noticeUntil=0;
-            VectorCopy(p->client->ps.origin,s->anchor);
         }
     }
     if(!use){
@@ -151,8 +179,7 @@ void Rescue_Input(gentity_t *p,usercmd_t *cmd){
     if(!s->partner)return;
     cmd->buttons&=~(BUTTON_ATTACK|BUTTON_ALT_ATTACK|BUTTON_FORCEPOWER|BUTTON_USE_HOLDABLE);
     if(cmd->upmove>0)cmd->upmove=0;
-    // Keep ownership across movement changes. A new stationary interval
-    // starts on stopping, so moving cannot bank partial revive progress.
+    // Movement changes the pose and pulls the body, never the hold timer.
     if(cmd->forwardmove || cmd->rightmove){
         s->drag=qtrue;
     }else if(s->drag){
@@ -161,8 +188,6 @@ void Rescue_Input(gentity_t *p,usercmd_t *cmd){
             p->client->ps.forceHandExtend=HANDEXTEND_NONE;
             p->client->ps.forceHandExtendTime=0;
         }
-        s->start=level.time;
-        VectorCopy(p->client->ps.origin,s->anchor);
     }
     if(s->drag){
         p->client->ps.forceHandExtend=HANDEXTEND_DRAGGING;
@@ -276,22 +301,13 @@ static void RescueUpdate(int i){
     int j=s->partner-1;
     gentity_t *p=&g_entities[i], *body=&g_entities[j];
     if(!RescueHelper(p) || level.time-s->lastCmd>500 || rescues[j].partner!=i+1 ||
-       !RescueVisible(p,body,s->drag?100:80,qfalse)){
+       !RescueVisible(p,body,100,qfalse)){
         RescueRelease(i);return;
     }
-    if(s->drag){
-        if(!RescuePull(p,body)){RescueRelease(i);RescueNotice(i,R_BLOCK);}
-        return;
-    }
-    if(level.time-s->start<AID_POSE_DELAY)return;
-    if(DistanceSquared(s->anchor,p->client->ps.origin)>100 ||
-        p->client->ps.groundEntityNum==ENTITYNUM_NONE){
-        // Wait for sliding to settle without making the helper re-grab.
-        VectorCopy(p->client->ps.origin,s->anchor);
-        s->start=level.time;
-        return;
-    }
-    if(level.time-s->start<AID_TIME)return;
+    // A blocked pull leaves the body in its last safe spot. Keep administering
+    // aid while in reach and in sight. Standing clearance is checked below.
+    if(s->drag)RescuePull(p,body);
+    if(level.time-s->start<s->holdMs || p->client->ps.groundEntityNum==ENTITYNUM_NONE)return;
     vec3_t pos;
     if(!RescueRoom(body,pos)){
         G_LogPrintf("Rescue blocked: map %s, slot %d at %.2f %.2f %.2f, helper %d at %.2f %.2f %.2f\n",
@@ -320,7 +336,7 @@ static qboolean RescueDeadHud(gentity_t *p){
 }
 static void RescueHud(int i){
     static const char *const prompts[]={"","Use to request rescue","Help requested. Use to cancel",
-        "Someone nearby needs help","Hold Use to help. Move to drag.","Keep holding Use. Stop to revive.",
+        "Someone nearby needs help","Hold Use to revive. Move to drag.","Keep holding Use to revive.",
         "Being moved. Use to cancel","Hold Use to revive. Move to drag.","Being revived","Blocked. Move to open ground",
         "Revive interrupted by damage","Revived","Rescue complete"};
     rescue_t *s=&rescues[i];
@@ -328,20 +344,19 @@ static void RescueHud(int i){
     gentity_t *p=&g_entities[i];
     if(!p->inuse || !p->client || p->client->pers.connected!=CON_CONNECTED)return;
     int version=Lmd_RescueVersion(p);
-    int forced=0;
-    if(p->client->respawnTime>0 && g_forcerespawn.integer>0){
-        long long deadline=p->client->respawnTime+1000LL*g_forcerespawn.integer;
-        forced=deadline>2147483647LL?2147483647:(int)deadline;
-    }
+    int forced=RescueForcedDeadline(p->client);
     if(s->until){
         mode=s->consent?R_WAIT:R_CALL;
-        if(peer>=0 && (rescues[peer].drag || level.time-rescues[peer].start>=AID_POSE_DELAY)){
+        if(peer>=0){
             start=rescues[peer].start;
-            mode=rescues[peer].drag?R_PULL:R_RECEIVE;
+            mode=R_RECEIVE;
         }
-    }else if(RescueDeadHud(p))mode=R_DEAD;
+    }else if(RescueDeadHud(p)){
+        mode=R_DEAD;
+        start=RescueEnabled()?0:-1; // No progress clock. Distinguish disabled rescue from ineligible deaths.
+    }
     else if(peer>=0){
-        mode=s->drag?R_DRAG:level.time-s->start<AID_POSE_DELAY?R_NEAR:R_AID;start=s->start;end=rescues[peer].until;
+        mode=R_AID;start=s->start;end=rescues[peer].until;
     }else if(s->noticeUntil>level.time)mode=s->notice;
     else if(RescueEnabled()){
         peer=RescuePick(p,qtrue);
@@ -351,7 +366,17 @@ static void RescueHud(int i){
     }
     if(mode==s->lastMode && (!mode || (peer==s->lastPeer && s->nextHud>level.time)))return;
     s->lastMode=mode;s->lastPeer=peer;s->nextHud=level.time+1000;
-    if(version>=3 && (s->until || mode==R_DEAD))
+    // Graphical clients expire a panel at its deadline. During aid the
+    // progress clock replaces the countdown, even for a last-instant grab.
+    int windowEnd=end;
+    if(version && (mode==R_RECEIVE || mode==R_AID) && end-level.time<1750 &&
+       level.time<2147483647-1750)end=level.time+1750;
+    if(version>=4 && end){
+        const rescue_t *patient=s->until?s:&rescues[peer];
+        int hold=mode==R_AID?s->holdMs:mode==R_RECEIVE?rescues[peer].holdMs:0;
+        trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d hold %d %d %d",
+            mode,peer,end,start,s->until?forced:-1,windowEnd-patient->diedAt,hold));
+    }else if(version>=3 && (s->until || mode==R_DEAD))
         trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d hold %d",mode,peer,end,start,forced));
     else if(version>=2)
         trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d hold",mode,peer,end,start));
@@ -363,14 +388,18 @@ static void RescueHud(int i){
         else trap_SendServerCommand(i,va("cp \"^5%s\"",prompts[mode]));
     }
 }
-static void RescueFrame(void){
+void Rescue_Frame(void){
     qboolean active=qfalse;
     for(int i=0;i<level.maxclients;i++){
         rescue_t *s=&rescues[i];
         if(s->until){
             gentity_t *p=&g_entities[i];
-            if(g_forcerespawn.integer>0 && p->client && p->client->respawnTime>0)
-                s->until=min(s->until,p->client->respawnTime+g_forcerespawn.integer*1000);
+            RescueRefreshWindow(s);
+            int forced=RescueForcedDeadline(p->client);
+            if(forced && forced<s->until){
+                s->until=forced;
+                if(s->pausedMs)s->pausedMs=max(0,forced-level.time);
+            }
             if(!RescueEnabled() || !RescuePlayer(p) || p->health>0 || s->until<=level.time ||
                 p->client->noCorpse)Rescue_Clear(i);
             else active=qtrue;

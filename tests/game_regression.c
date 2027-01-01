@@ -77,7 +77,7 @@ static char lastPrint[MAX_STRING_CHARS + 32];
 #define CHECK(condition) do { checks++; if (!(condition)) { \
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
-static qboolean rescueWall;
+static qboolean rescueWall,rescueFloor,rescueSnag;
 static int QDECL mockEngine(int call, ...) {
     va_list args;
     va_start(args, call);
@@ -86,8 +86,25 @@ static int QDECL mockEngine(int call, ...) {
         trace_t *tr=va_arg(args,trace_t *);
         memset(tr,0,sizeof(*tr));
         tr->fraction=rescueWall?0:1;
+        if(rescueFloor){
+            const float *from=va_arg(args,const float *);
+            (void)va_arg(args,const float *);
+            const float *hi=va_arg(args,const float *);
+            const float *to=va_arg(args,const float *);
+            VectorCopy(to,tr->endpos);
+            if(hi && hi[2]<0 && from[2]>to[2] && !rescueSnag){
+                tr->fraction=0;
+                tr->plane.normal[2]=1;
+                VectorCopy(from,tr->endpos);
+                tr->entityNum=ENTITYNUM_WORLD;
+            }
+        }
         break;
     }
+    case G_POINT_CONTENTS:
+    case G_ENTITIES_IN_BOX:
+        va_end(args);
+        return 0;
     case G_LINKENTITY:
     case G_UNLINKENTITY: {
         gentity_t *ent = va_arg(args, gentity_t *);
@@ -507,7 +524,7 @@ static void TestTerminal(gentity_t *p){
 }
 
 static void testRescue(void) {
-    extern vmCvar_t lmd_rescue;
+    extern vmCvar_t lmd_rescue,lmd_rescueTime,lmd_reviveTime;
     static gclient_t cl[3];
     gentity_t *med=&g_entities[0],*body=&g_entities[1],*other=&g_entities[2];
     int oldGame=g_gametype.integer,oldMax=level.maxclients;
@@ -570,7 +587,7 @@ static void testRescue(void) {
     CHECK(Rescue_Busy(0));
     Rescue_Clear(0);
     CHECK(!Rescue_Busy(0));
-    level.time+=21000;
+    level.time+=61000;
     cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
     CHECK(!Rescue_Busy(0));
     for(int i=0;i<3;i++)Rescue_Clear(i);
@@ -605,6 +622,101 @@ static void testRescue(void) {
     Rescue_Death(body,MOD_BLASTER);
     HiRuns_PlayerDied(body);
     CHECK(!cl[1].Lmd.hiRuns.pendingStart);
+    Rescue_Clear(1);
+
+    // Drag across simulated ground. A missed floor trace must not cancel aid.
+    // Reject standing clearance at the chosen deadline to exercise completion.
+    memset(commandArgs,0,sizeof(commandArgs));
+    commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
+    commandArgs[4]="dlg1";commandArgs[5]="res1";commandArgs[6]="res2";commandArgs[7]="res3";
+    commandArgs[8]="res4";
+    lmd_rescueTime.value=7.5f;
+    lmd_reviveTime.value=2.5f;
+    Cmd_Achievements(med,0);Cmd_Achievements(body,0);
+    cl[0].ps.forceHandExtend=HANDEXTEND_NONE;
+    cl[0].ps.groundEntityNum=ENTITYNUM_WORLD;
+    cl[1].ps.pm_type=PM_DEAD;
+    VectorSet(cl[1].ps.origin,40,0,0);
+    g_forcerespawn.integer=0;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    Rescue_Death(body,MOD_BLASTER);
+    panelLog[0]=0;
+    Rescue_Frame();
+    CHECK(strstr(panelLog,"lmdpanel rescue 1 -1 ")!=NULL);
+    CHECK(strstr(panelLog," hold 0 7500 0")!=NULL);
+    lmd_rescueTime.value=1; // Existing death keeps its original window.
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    cmd.buttons=BUTTON_USE;Rescue_Input(body,&cmd);
+    level.time+=100;
+    rescueFloor=qtrue;
+    animation_t *previous=bgAllAnims[0].anims;
+    bgAllAnims[0].anims=bgHumanoidAnimations;
+    int started=level.time;
+    for(int tick=0;tick<=100;tick++){
+        level.time=started+tick*25;
+        level.previousTime=level.time-25;
+        rescueSnag=tick==16;
+        cmd.buttons=BUTTON_USE;cmd.forwardmove=tick>=40 && tick<55?0:-127;
+        if(cmd.forwardmove)cl[0].ps.origin[0]-=3;
+        Rescue_Input(med,&cmd);
+        panelLog[0]=0;
+        Rescue_Frame();
+        if(tick==0){
+            CHECK(strstr(panelLog,"lmdpanel rescue 7 1 ")!=NULL);
+            CHECK(strstr(panelLog,"lmdpanel rescue 8 0 ")!=NULL);
+            CHECK(strstr(panelLog," hold -1 7500 2500")!=NULL);
+            CHECK(strstr(panelLog," hold 0 7500 2500")!=NULL);
+            lmd_reviveTime.value=1; // Existing hold keeps its original duration.
+        }
+        CHECK(!!Rescue_Busy(0)==(tick<100));
+    }
+    CHECK(cl[1].ps.origin[0]<-180);
+    rescueFloor=qfalse;
+    bgAllAnims[0].anims=previous;
+    CHECK(Rescue_Pending(1) && body->health<=0);
+    Rescue_Clear(0);Rescue_Clear(1);
+    Rescue_Death(body,MOD_BLASTER);
+    level.time+=999;Rescue_Frame();CHECK(Rescue_Pending(1));
+    level.time++;Rescue_Frame();CHECK(!Rescue_Pending(1));
+    // Start with just 200ms left. Drag beyond the original deadline and
+    // interrupt between frames. Only the unused 200ms should remain.
+    lmd_rescueTime.value=0;
+    lmd_reviveTime.value=0;
+    Rescue_Clear(0);
+    cl[0].ps.forceHandExtend=HANDEXTEND_NONE;
+    VectorClear(cl[0].ps.origin);
+    VectorSet(cl[1].ps.origin,40,0,0);
+    Rescue_Death(body,MOD_BLASTER);
+    level.time+=59800;
+    cmd.buttons=BUTTON_USE;Rescue_Input(body,&cmd);
+    for(int tick=0;tick<=15;tick++){
+        cmd.buttons=BUTTON_USE;cmd.forwardmove=-127;
+        Rescue_Input(med,&cmd);
+        panelLog[0]=0;
+        Rescue_Frame();
+        CHECK(Rescue_Busy(0) && Rescue_Pending(1));
+        if(!tick)CHECK(strstr(panelLog," hold 0 60000 8000")!=NULL);
+        level.time+=tick==15?400:500;
+    }
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    level.time+=199;Rescue_Frame();CHECK(Rescue_Pending(1));
+    level.time++;Rescue_Frame();CHECK(!Rescue_Pending(1));
+    cl[0].ps.forceHandExtend=HANDEXTEND_NONE;
+    g_forcerespawn.integer=2;
+    cl[1].respawnTime=level.time+500;
+    Rescue_Death(body,MOD_BLASTER);
+    level.time+=100;panelLog[0]=0;Rescue_Frame();
+    CHECK(strstr(panelLog," 2500 0\n")!=NULL);
+    cmd.buttons=BUTTON_USE;Rescue_Input(body,&cmd);
+    for(int tick=0;tick<6;tick++){
+        cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+        Rescue_Frame();CHECK(Rescue_Busy(0));
+        level.time+=400;
+    }
+    Rescue_Frame();CHECK(!Rescue_Pending(1) && !Rescue_Busy(0));
+    g_forcerespawn.integer=0;
     Rescue_Clear(1);
     memset(g_entities,0,sizeof(*g_entities)*3);
     lmd_rescue.integer=0;g_gametype.integer=oldGame;level.time=0;level.maxclients=oldMax;
