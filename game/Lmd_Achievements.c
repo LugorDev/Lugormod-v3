@@ -530,8 +530,9 @@ void Cmd_Achievements(gentity_t *p,int admin) {
         s->capable=qtrue;
         s->panel=!strcmp(id,"panel1");
         s->dialogue=s->panel && !strcmp(value,"dlg1");
-        trap_Argv(5,value,sizeof(value));
-        s->rescue=s->panel && !strcmp(value,"res1");
+        // Older HUDs describe tap-to-toggle. Give them the correct center prompts.
+        trap_Argv(6,value,sizeof(value));
+        s->rescue=s->panel && !strcmp(value,"res2");
         HiRuns_SyncTimer(p);
         s->hudCharacter=NULL;
         s->ready=s->catalog=qfalse;

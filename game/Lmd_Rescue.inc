@@ -3,7 +3,7 @@
 // One rescue per live client slot. Reset on spawn, disconnect and map init.
 // partner is slot+1. The downed side owns consent and the deadline.
 enum { R_OFF, R_CALL, R_WAIT, R_MARK, R_NEAR, R_DRAG, R_PULL, R_AID, R_RECEIVE, R_BLOCK, R_HIT, R_UP, R_SAVED };
-enum { RESCUE_TIME=20000, AID_TIME=3000, TAP_TIME=300 };
+enum { RESCUE_TIME=20000, AID_TIME=3000, AID_POSE_DELAY=300 };
 typedef struct {
     int until,partner,start,lastCmd,notice,noticeUntil,lastMode,lastPeer,nextHud;
     qboolean consent,drag,pressed,consume,respawnHeld;
@@ -134,9 +134,7 @@ void Rescue_Input(gentity_t *p,usercmd_t *cmd){
         cmd->buttons&=~BUTTON_USE;
         return;
     }
-    if(tap && s->drag){
-        RescueRelease(i);s->consume=qtrue;
-    }else if(tap && !s->partner && !s->consume && !(cmd->buttons&(BUTTON_ATTACK|BUTTON_ALT_ATTACK|BUTTON_TALK))){
+    if(tap && !s->partner && !s->consume && !(cmd->buttons&(BUTTON_ATTACK|BUTTON_ALT_ATTACK|BUTTON_TALK))){
         int j=RescuePick(p,qtrue);
         if(j>=0){
             s->partner=j+1;rescues[j].partner=i+1;
@@ -146,20 +144,30 @@ void Rescue_Input(gentity_t *p,usercmd_t *cmd){
         }
     }
     if(!use){
-        if(s->partner && !s->drag){
-            if(level.time-s->start<TAP_TIME)s->drag=qtrue;
-            else RescueRelease(i);
-        }
+        if(s->partner)RescueRelease(i);
         s->consume=qfalse;
     }
     if(s->consume || s->partner)cmd->buttons&=~BUTTON_USE;
     if(!s->partner)return;
     cmd->buttons&=~(BUTTON_ATTACK|BUTTON_ALT_ATTACK|BUTTON_FORCEPOWER|BUTTON_USE_HOLDABLE);
     if(cmd->upmove>0)cmd->upmove=0;
+    // Keep ownership across movement changes. A new stationary interval
+    // starts on stopping, so moving cannot bank partial revive progress.
+    if(cmd->forwardmove || cmd->rightmove){
+        s->drag=qtrue;
+    }else if(s->drag){
+        s->drag=qfalse;
+        if(p->client->ps.forceHandExtend==HANDEXTEND_DRAGGING){
+            p->client->ps.forceHandExtend=HANDEXTEND_NONE;
+            p->client->ps.forceHandExtendTime=0;
+        }
+        s->start=level.time;
+        VectorCopy(p->client->ps.origin,s->anchor);
+    }
     if(s->drag){
         p->client->ps.forceHandExtend=HANDEXTEND_DRAGGING;
         p->client->ps.forceHandExtendTime=level.time+300;
-    }else if(level.time-s->start>=TAP_TIME){
+    }else if(level.time-s->start>=AID_POSE_DELAY){
         cmd->upmove=-127;
         p->client->ps.weaponTime=max(p->client->ps.weaponTime,200);
         if(p->client->ps.torsoAnim!=BOTH_BUTTON_HOLD)
@@ -275,10 +283,13 @@ static void RescueUpdate(int i){
         if(!RescuePull(p,body)){RescueRelease(i);RescueNotice(i,R_BLOCK);}
         return;
     }
-    if(level.time-s->start<TAP_TIME)return;
-    if(!s->pressed || DistanceSquared(s->anchor,p->client->ps.origin)>100 ||
+    if(level.time-s->start<AID_POSE_DELAY)return;
+    if(DistanceSquared(s->anchor,p->client->ps.origin)>100 ||
         p->client->ps.groundEntityNum==ENTITYNUM_NONE){
-        RescueRelease(i);return;
+        // Wait for sliding to settle without making the helper re-grab.
+        VectorCopy(p->client->ps.origin,s->anchor);
+        s->start=level.time;
+        return;
     }
     if(level.time-s->start<AID_TIME)return;
     vec3_t pos;
@@ -303,8 +314,8 @@ static void RescueUpdate(int i){
 }
 static void RescueHud(int i){
     static const char *const prompts[]={"","Use to request rescue","Help requested. Use to cancel",
-        "Someone nearby needs help","Tap Use to drag. Hold Use to revive","Dragging. Tap Use to release",
-        "Being moved. Use to cancel","Reviving... Hold Use","Being revived","Blocked. Move to open ground",
+        "Someone nearby needs help","Hold Use to help. Move to drag.","Keep holding Use. Stop to revive.",
+        "Being moved. Use to cancel","Hold Use to revive. Move to drag.","Being revived","Blocked. Move to open ground",
         "Revive interrupted by damage","Revived","Rescue complete"};
     rescue_t *s=&rescues[i];
     int mode=R_OFF,peer=s->partner-1,end=s->until,start=0;
@@ -312,12 +323,12 @@ static void RescueHud(int i){
     if(!p->inuse || !p->client || p->client->pers.connected!=CON_CONNECTED)return;
     if(s->until){
         mode=s->consent?R_WAIT:R_CALL;
-        if(peer>=0 && (rescues[peer].drag || level.time-rescues[peer].start>=TAP_TIME)){
+        if(peer>=0 && (rescues[peer].drag || level.time-rescues[peer].start>=AID_POSE_DELAY)){
             start=rescues[peer].start;
             mode=rescues[peer].drag?R_PULL:R_RECEIVE;
         }
     }else if(peer>=0){
-        mode=s->drag?R_DRAG:level.time-s->start<TAP_TIME?R_NEAR:R_AID;start=s->start;end=rescues[peer].until;
+        mode=s->drag?R_DRAG:level.time-s->start<AID_POSE_DELAY?R_NEAR:R_AID;start=s->start;end=rescues[peer].until;
     }else if(s->noticeUntil>level.time)mode=s->notice;
     else if(RescueEnabled()){
         peer=RescuePick(p,qtrue);
@@ -328,7 +339,7 @@ static void RescueHud(int i){
     if(mode==s->lastMode && (!mode || (peer==s->lastPeer && s->nextHud>level.time)))return;
     s->lastMode=mode;s->lastPeer=peer;s->nextHud=level.time+1000;
     if(Lmd_HasRescue(p))
-        trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d",mode,peer,end,start));
+        trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d hold",mode,peer,end,start));
     else if(mode){
         if(end)trap_SendServerCommand(i,va("cp \"^5%s  ^7%ds\"",prompts[mode],max(0,(end-level.time+999)/1000)));
         else trap_SendServerCommand(i,va("cp \"^5%s\"",prompts[mode]));

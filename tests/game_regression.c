@@ -547,9 +547,15 @@ static void testRescue(void) {
     cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
     level.time+=80;
     cmd.buttons=0;Rescue_Input(med,&cmd);
-    CHECK(Rescue_Busy(0));
-    cmd.buttons=BUTTON_ATTACK;Rescue_Input(med,&cmd);
-    CHECK(!(cmd.buttons&BUTTON_ATTACK));
+    CHECK(!Rescue_Busy(0));
+    cmd.buttons=BUTTON_USE;cmd.forwardmove=-127;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && cl[0].ps.forceHandExtend==HANDEXTEND_DRAGGING);
+    cmd.forwardmove=0;cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && cl[0].ps.forceHandExtend==HANDEXTEND_NONE);
+    cmd.rightmove=127;cmd.buttons=BUTTON_USE|BUTTON_ATTACK;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && !(cmd.buttons&BUTTON_ATTACK));
+    CHECK(cl[0].ps.forceHandExtend==HANDEXTEND_DRAGGING);
+    cmd.rightmove=0;
     Rescue_Clear(1);
     CHECK(!Rescue_Busy(0));
     g_gametype.integer=GT_TEAM;
