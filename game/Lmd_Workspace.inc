@@ -261,6 +261,51 @@ static qboolean WorkContains(const char *text,const char *part){
     for(;*text;text++) if(!Q_stricmpn(text,part,n)) return qtrue;
     return qfalse;
 }
+// Private, on-demand overlay. No map changes or snapshot entities.
+static void WorkMarkers(gentity_t *p,qboolean triggersOnly) {
+    enum { MAX_MARKERS=32, PER_PACKET=6 };
+    workNearby_t nearest[MAX_MARKERS];
+    int count=0,limit=MAX_GENTITIES+Lmd_logic_count();
+    for(int id=MAX_CLIENTS;id<limit;id++){
+        gentity_t *e=GetEnt(id);
+        if(!WorkEntity(e) || !e->classname)continue;
+        qboolean trigger=(e->r.contents&CONTENTS_TRIGGER) || !Q_stricmpn(e->classname,"trigger_",8);
+        if(triggersOnly && !trigger)continue;
+        if(!trigger && !e->Lmd.logical && e->model && *e->model && !(e->r.svFlags&SVF_NOCLIENT))continue;
+        vec3_t pos;
+        EditorCenter(e,pos);
+        float dist=DistanceSquared(p->r.currentOrigin,pos);
+        if(!(dist<=2048*2048))continue;
+        int i=count;
+        while(i && nearest[i-1].dist>dist){
+            if(i<MAX_MARKERS)nearest[i]=nearest[i-1];
+            --i;
+        }
+        if(i==MAX_MARKERS)continue;
+        nearest[i].id=id;nearest[i].dist=dist;
+        if(count<MAX_MARKERS)count++;
+    }
+    int slot=p->s.number;
+    for(int start=0;start<count || !start;start+=PER_PACKET){
+        char packet[768];
+        Com_sprintf(packet,sizeof(packet),"lmdpanel markers %d %d",start,count);
+        for(int i=start;i<count && i<start+PER_PACKET;i++){
+            gentity_t *e=GetEnt(nearest[i].id);
+            char type[32];vec3_t lo,hi;
+            Q_strncpyz(type,e->classname,sizeof(type));
+            for(char *c=type;*c;c++)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9'))) *c='_';
+            for(int j=0;j<3;j++){
+                lo[j]=e->r.linked?e->r.absmin[j]:e->r.currentOrigin[j]+e->r.mins[j];
+                hi[j]=e->r.linked?e->r.absmax[j]:e->r.currentOrigin[j]+e->r.maxs[j];
+                lo[j]=max(-131072,min(131072,lo[j]));
+                hi[j]=max(-131072,min(131072,hi[j]));
+            }
+            Q_strcat(packet,sizeof(packet),va(" %d %s %d %.0f %.0f %.0f %.0f %.0f %.0f",nearest[i].id,type,
+                !!((e->r.contents&CONTENTS_TRIGGER)||!Q_stricmpn(type,"trigger_",8)),lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]));
+        }
+        trap_SendServerCommand(slot,packet);
+    }
+}
 static void WorkNearby(gentity_t *p,int first,int limit,int *total,int arg) {
     char buf[40],filter[40];
     trap_Argv(arg,buf,sizeof(buf));

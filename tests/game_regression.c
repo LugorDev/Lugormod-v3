@@ -933,6 +933,23 @@ int main(void) {
     Cmd_Spawnstring_f(a,0);
     CHECK(strstr(panelLog,"Loop-"));
     panelLog[0]=0;
+    // A server-only trigger is selectable without entering snapshots.
+    g_entities[42].classname="trigger_multiple";
+    VectorSet(g_entities[42].r.mins,-12,-30,-16);
+    VectorSet(g_entities[42].r.maxs,12,30,16);
+    commandArgs[2]="markers";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel markers 0 3") && strstr(panelLog,"42 trigger_multiple 1 488 -30 -16 512 30 16"));
+    CHECK(!strstr(panelLog,"lmdpanel entity "));
+    panelLog[0]=0;
+    level.time+=1000;
+    commandArgs[3]="1";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel markers 0 1 42 trigger_multiple"));
+    commandArgs[3]="0";
+    VectorClear(g_entities[42].r.mins);VectorClear(g_entities[42].r.maxs);
+    g_entities[42].classname="target_print";
+    panelLog[0]=0;
     commandArgs[2]="near";commandArgs[4]="256";commandArgs[5]="0";commandArgs[6]="terminal";
     Cmd_Spawnstring_f(a,0);
     CHECK(strstr(panelLog,"lmdpanel result 0 40 ") && strstr(panelLog,"lmdpanel results 0 1"));

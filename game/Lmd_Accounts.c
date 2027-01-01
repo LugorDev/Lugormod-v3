@@ -1180,7 +1180,7 @@ static void Cmd_LugormodPanel(gentity_t *p, int unused) {
     for (int i=0;i<ARRAY_LEN(permissions);i++)
         if (PanelAllowed(p,permissions[i])) mask|=1<<i;
     char line[768];
-    if (mask&32) mask|=256|512; // On-demand builder queries before selecting an entity.
+    if (mask&32) mask|=256|512|1024; // On-demand builder queries before selecting an entity.
     Com_sprintf(line,sizeof(line),"lmdpanel show %d %d",mask,count);
     for (int i=0;i<count && i<MAX_CHARS_PER_ACCOUNT;i++) {
         Character_t *ch=Account_GetCharacter(acc,i);

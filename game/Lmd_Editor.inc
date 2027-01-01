@@ -63,6 +63,7 @@ static void EditorCommand(gentity_t *p) {
     char op[20],arg[32],current[4096];
     trap_Argv(2,op,sizeof(op));
     trap_Argv(3,arg,sizeof(arg));
+    if (!strcmp(op,"markers")) { WorkMarkers(p,!strcmp(arg,"1")); return; }
     if (!strcmp(op,"near") || !strcmp(op,"check")) {WorkBrowse(p,NULL,op,max(0,min(99999,atoi(arg))));return;}
     qboolean select=!strcmp(op,"select");
     gentity_t *e=NULL;
