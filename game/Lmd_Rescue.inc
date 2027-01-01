@@ -2,7 +2,7 @@
 
 // One rescue per live client slot. Reset on spawn, disconnect and map init.
 // partner is slot+1. The downed side owns consent and the deadline.
-enum { R_OFF, R_CALL, R_WAIT, R_MARK, R_NEAR, R_DRAG, R_PULL, R_AID, R_RECEIVE, R_BLOCK, R_HIT, R_UP, R_SAVED };
+enum { R_OFF, R_CALL, R_WAIT, R_MARK, R_NEAR, R_DRAG, R_PULL, R_AID, R_RECEIVE, R_BLOCK, R_HIT, R_UP, R_SAVED, R_DEAD };
 enum { RESCUE_TIME=20000, AID_TIME=3000, AID_POSE_DELAY=300 };
 typedef struct {
     int until,partner,start,lastCmd,notice,noticeUntil,lastMode,lastPeer,nextHud;
@@ -50,7 +50,7 @@ qboolean Rescue_Pending(int i){
 static void Rescue_Reset(int i){
     if(i<0 || i>=MAX_CLIENTS)return;
     RescueRelease(i);
-    if(rescues[i].lastMode && Lmd_HasRescue(&g_entities[i]))
+    if(rescues[i].lastMode && Lmd_RescueVersion(&g_entities[i]))
         trap_SendServerCommand(i,"lmdpanel rescue 0 -1 0 0");
     memset(&rescues[i],0,sizeof(rescues[i]));
 }
@@ -312,6 +312,12 @@ static void RescueUpdate(int i){
     RescueNotice(i,R_SAVED);RescueNotice(j,R_UP);
     G_Sound(body,CHAN_AUTO,G_SoundIndex("sound/items/use_bacta.wav"));
 }
+static qboolean RescueDeadHud(gentity_t *p){
+    return p->inuse && p->client && p->client->pers.connected==CON_CONNECTED &&
+        p->client->ps.pm_type==PM_DEAD && p->client->sess.sessionTeam!=TEAM_SPECTATOR &&
+        !level.intermissiontime && (g_gametype.integer==GT_FFA || g_gametype.integer==GT_TEAM) &&
+        Lmd_RescueVersion(p)>=3;
+}
 static void RescueHud(int i){
     static const char *const prompts[]={"","Use to request rescue","Help requested. Use to cancel",
         "Someone nearby needs help","Hold Use to help. Move to drag.","Keep holding Use. Stop to revive.",
@@ -321,13 +327,20 @@ static void RescueHud(int i){
     int mode=R_OFF,peer=s->partner-1,end=s->until,start=0;
     gentity_t *p=&g_entities[i];
     if(!p->inuse || !p->client || p->client->pers.connected!=CON_CONNECTED)return;
+    int version=Lmd_RescueVersion(p);
+    int forced=0;
+    if(p->client->respawnTime>0 && g_forcerespawn.integer>0){
+        long long deadline=p->client->respawnTime+1000LL*g_forcerespawn.integer;
+        forced=deadline>2147483647LL?2147483647:(int)deadline;
+    }
     if(s->until){
         mode=s->consent?R_WAIT:R_CALL;
         if(peer>=0 && (rescues[peer].drag || level.time-rescues[peer].start>=AID_POSE_DELAY)){
             start=rescues[peer].start;
             mode=rescues[peer].drag?R_PULL:R_RECEIVE;
         }
-    }else if(peer>=0){
+    }else if(RescueDeadHud(p))mode=R_DEAD;
+    else if(peer>=0){
         mode=s->drag?R_DRAG:level.time-s->start<AID_POSE_DELAY?R_NEAR:R_AID;start=s->start;end=rescues[peer].until;
     }else if(s->noticeUntil>level.time)mode=s->notice;
     else if(RescueEnabled()){
@@ -338,10 +351,15 @@ static void RescueHud(int i){
     }
     if(mode==s->lastMode && (!mode || (peer==s->lastPeer && s->nextHud>level.time)))return;
     s->lastMode=mode;s->lastPeer=peer;s->nextHud=level.time+1000;
-    if(Lmd_HasRescue(p))
+    if(version>=3 && (s->until || mode==R_DEAD))
+        trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d hold %d",mode,peer,end,start,forced));
+    else if(version>=2)
         trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d hold",mode,peer,end,start));
+    else if(version==1 && (s->until || !mode))
+        trap_SendServerCommand(i,va("lmdpanel rescue %d %d %d %d",mode,peer,end,start));
     else if(mode){
-        if(end)trap_SendServerCommand(i,va("cp \"^5%s  ^7%ds\"",prompts[mode],max(0,(end-level.time+999)/1000)));
+        if(s->until && forced)trap_SendServerCommand(i,va("cp \"^5%s  ^7%ds\nForced respawn in %ds\"",prompts[mode],max(0,(end-level.time+999)/1000),max(0,(forced-level.time+999)/1000)));
+        else if(end)trap_SendServerCommand(i,va("cp \"^5%s  ^7%ds\"",prompts[mode],max(0,(end-level.time+999)/1000)));
         else trap_SendServerCommand(i,va("cp \"^5%s\"",prompts[mode]));
     }
 }
@@ -362,5 +380,5 @@ static void RescueFrame(void){
     if(level.time<nextRescueScan)return;
     nextRescueScan=level.time+100;
     for(int i=0;i<level.maxclients;i++)
-        if(active || rescues[i].lastMode || rescues[i].noticeUntil>level.time)RescueHud(i);
+        if(active || RescueDeadHud(&g_entities[i]) || rescues[i].lastMode || rescues[i].noticeUntil>level.time)RescueHud(i);
 }
