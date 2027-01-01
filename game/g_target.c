@@ -177,6 +177,7 @@ activated again while it is counting down to an event.
 */
 const entityInfoData_t target_delay_spawnflags[] = {
     {"1", "Keeps the delay from resetting the time if it is activated again while it is counting down to an event."},
+    {"2", "Run a separate delay for each connected player."},
     {NULL, NULL}
 };
 const entityInfoData_t target_delay_keys[] = {
@@ -196,19 +197,25 @@ void Think_Target_Delay(gentity_t* ent)
 {
     if (ent->spawnflags & 2)
     {
-        int* ptr = &ent->health;
         for (int i = 0; i < MAX_CLIENTS; i++)
         {
-            if (ptr[i] == 0)
+            int due = ent->playerDelay[i].due;
+            if (!due)
                 continue;
-            if (ptr[i] <= level.time)
+            if (due > level.time)
             {
-                ptr[i] = 0;
-                G_UseTargets2(ent, GetEnt(i), ent->target);
+                if (!ent->nextthink || due < ent->nextthink)
+                    ent->nextthink = due;
                 continue;
             }
-            if (ent->nextthink == 0 || ptr[i] < ent->nextthink)
-                ent->nextthink = ptr[i];
+            ent->playerDelay[i].due = 0;
+            gentity_t *player = &g_entities[i];
+            if (!player->inuse || !player->client || player->client->pers.connected != CON_CONNECTED ||
+                player->client->pers.enterTime != ent->playerDelay[i].enterTime)
+                continue;
+            G_UseTargets2(ent, player, ent->target);
+            if (!ent->inuse)
+                return;
         }
     }
     else
@@ -217,15 +224,23 @@ void Think_Target_Delay(gentity_t* ent)
 
 void Use_Target_Delay(gentity_t* ent, gentity_t* other, gentity_t* activator)
 {
-    if (ent->spawnflags & 2 && activator->s.number < MAX_CLIENTS)
+    if (ent->spawnflags & 2)
     {
-        int* ptr = &ent->health + activator->s.number;
-        if (*ptr && ent->spawnflags & 1)
+        if (!activator || !activator->inuse || !activator->client ||
+            activator->client->pers.connected != CON_CONNECTED)
             return;
-        *ptr = level.time + (ent->wait + ent->random * crandom()) * 1000;
+        int slot = activator->s.number;
+        if (slot < 0 || slot >= MAX_CLIENTS)
+            return;
+        int entered = activator->client->pers.enterTime;
+        if ((ent->spawnflags & 1) && ent->playerDelay[slot].due && ent->playerDelay[slot].enterTime == entered)
+            return;
+        int due = level.time + (ent->wait + ent->random * crandom()) * 1000;
+        ent->playerDelay[slot].enterTime = entered;
+        ent->playerDelay[slot].due = due;
         ent->think = Think_Target_Delay;
-        if (ent->nextthink == 0 || *ptr < ent->nextthink)
-            ent->nextthink = *ptr;
+        if (!ent->nextthink || due < ent->nextthink)
+            ent->nextthink = due;
         return;
     }
     else if (ent->nextthink > level.time && (ent->spawnflags & 1))

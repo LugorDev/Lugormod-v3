@@ -496,6 +496,45 @@ static void TestTerminal(gentity_t *p){
     CHECK(!Lmd_TerminalFrame(p) && !(p->flags&FL_GODMODE));
 }
 
+static int stationFired[MAX_CLIENTS];
+static void stationHit(gentity_t *self,gentity_t *other,gentity_t *activator) {
+    stationFired[activator->s.number]++;
+}
+static void testStationDelay(void) {
+    extern void Use_Target_Delay(gentity_t *,gentity_t *,gentity_t *);
+    static gclient_t clients[2];
+    static gentity_t delay;
+    int slots[]={0,MAX_CLIENTS-1};
+    level.time=100;
+    level.num_entities=MAX_CLIENTS+1;
+    gentity_t *dest=&g_entities[MAX_CLIENTS];
+    dest->inuse=qtrue;dest->targetname="q_conn_fire";dest->classname="target_relay";dest->use=stationHit;
+    delay.inuse=qtrue;delay.spawnflags=2;delay.wait=2;delay.target="q_conn_fire";
+    delay.classname="target_delay";
+    for(int i=0;i<2;i++){
+        gentity_t *p=&g_entities[slots[i]];
+        p->s.number=slots[i];p->inuse=qtrue;p->client=&clients[i];
+        p->client->pers.connected=CON_CONNECTED;
+        Use_Target_Delay(&delay,NULL,p);
+        level.time+=100;
+    }
+    CHECK(!delay.health && !delay.locationDamage[HL_MAX-1]);
+    CHECK(delay.nextthink==2100);
+    level.time=2100;delay.nextthink=0;delay.think(&delay);
+    CHECK(stationFired[0]==1 && !stationFired[MAX_CLIENTS-1] && delay.nextthink==2200);
+    level.time=2200;delay.nextthink=0;delay.think(&delay);
+    CHECK(stationFired[MAX_CLIENTS-1]==1 && !delay.nextthink);
+    Use_Target_Delay(&delay,NULL,NULL);
+    CHECK(!delay.nextthink);
+    for(int i=0;i<2;i++)Use_Target_Delay(&delay,NULL,&g_entities[slots[i]]);
+    clients[0].pers.connected=CON_DISCONNECTED;
+    clients[1].pers.enterTime=3000;
+    level.time=4200;delay.nextthink=0;delay.think(&delay);
+    CHECK(stationFired[0]==1 && stationFired[MAX_CLIENTS-1]==1);
+    memset(g_entities,0,sizeof(*g_entities)*(MAX_CLIENTS+1));
+    level.num_entities=level.time=0;
+}
+
 static void testVehicleState(void) {
     extern void G_SetSpeederVehicleFunctions(vehicleInfo_t *);
     extern void SetupGameGhoul2Model(gentity_t *, char *, char *);
@@ -553,6 +592,7 @@ int main(void) {
 #endif
     dllEntry(mockEngine);
     testVehicleState();
+    testStationDelay();
     testModelGeometry();
     testModelPrediction();
     testModelLessPrediction();
