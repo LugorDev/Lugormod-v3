@@ -327,6 +327,59 @@ static void testModelPrediction(void) {
     CHECK(tiles[0].solid != SOLID_BMODEL && tiles[1].solid != SOLID_BMODEL);
 }
 
+void SP_misc_model_breakable(gentity_t *ent);
+
+static void testModelLessPrediction(void) {
+    gclient_t client = {0};
+    gentity_t *prop = &g_entities[MAX_CLIENTS];
+    gentity_t *box = prop + 1;
+    level.maxclients = 1;
+    level.num_entities = MAX_CLIENTS + 1;
+    g_entities[0].inuse = qtrue;
+    g_entities[0].client = &client;
+    for (int i = 0; i < 4; ++i) {
+        memset(prop, 0, sizeof(*prop));
+        prop->inuse = qtrue;
+        prop->s.number = MAX_CLIENTS;
+        prop->classname = "misc_model_breakable";
+        prop->spawnflags = i == 0 ? 0 : i == 1 ? 4097 : 1;
+        if (i == 2) prop->model = "";
+        VectorSet(prop->s.origin, 20, 32, 0);
+        VectorSet(prop->r.mins, -16, -24, -4);
+        VectorSet(prop->r.maxs, 16, 40, 60);
+        SP_misc_model_breakable(prop);
+        CHECK(prop->r.linked && !prop->s.modelindex);
+        if (i < 2) {
+            CHECK(!prop->Lmd.predictModel);
+            CHECK(prop->r.contents == (i ? CONTENTS_TRIGGER : 0));
+            continue;
+        }
+        CHECK(prop->Lmd.predictModel && prop->r.contents == CONTENTS_SOLID);
+        CHECK(!prop->Lmd.geometryCount);
+    }
+    // The mock linker does not pack solids. Simulate the engine's square.
+    const int packed = 16 | (4 << 8) | (92 << 16);
+    prop->s.solid = packed;
+    Lmd_UpdateModelPrediction();
+    CHECK(!prop->s.solid && prop->r.contents == CONTENTS_SOLID);
+    CHECK(prop->r.mins[1] == -24 && prop->r.maxs[1] == 40);
+    CHECK(level.num_entities == MAX_CLIENTS + 3);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(box[i].r.linked && !box[i].r.contents && box[i].Lmd.predictionHelper);
+        CHECK(box[i].r.currentOrigin[0] == 20 && box[i].r.currentOrigin[1] == 24 + 32*i);
+        CHECK((box[i].s.solid & 255) == 16);
+        CHECK(box[i].r.currentOrigin[2] - ((box[i].s.solid >> 8) & 255) == -4);
+        CHECK(box[i].r.currentOrigin[2] + (box[i].s.solid >> 16) - 32 == 60);
+    }
+    // An already representable square must not consume any helper snapshots.
+    prop->r.mins[1] = -16;
+    prop->r.maxs[1] = 16;
+    Lmd_UpdateModelPrediction();
+    CHECK(prop->s.solid == packed && !box[0].r.linked && !box[1].r.linked);
+    memset(g_entities, 0, sizeof(gentity_t) * level.num_entities);
+    level.num_entities = level.maxclients = 0;
+}
+
 static void testPredictionPool(void) {
     gclient_t client = {0};
     gentity_t *desk = &g_entities[MAX_CLIENTS];
@@ -446,6 +499,7 @@ int main(void) {
     dllEntry(mockEngine);
     testModelGeometry();
     testModelPrediction();
+    testModelLessPrediction();
     testPredictionPool();
 #ifdef LMD_NEW_FORCEPOWERS
     testForceCastSnapshots();

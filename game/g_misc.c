@@ -1016,6 +1016,12 @@ void SP_misc_model_breakable( gentity_t *ent ) {
 		//return;
 	}
 
+	// Without a model, mins/maxs come directly from the spawn fields.
+	// Use the same prediction tiles as MD3s, keeping the server box intact.
+	if ((!ent->model || !ent->model[0]) && !gravity && (ent->r.contents & CONTENTS_SOLID)) {
+		ent->Lmd.predictModel = qtrue;
+	}
+
 	trap_LinkEntity(ent);
 }
 
