@@ -576,6 +576,37 @@ static int stationFired[MAX_CLIENTS];
 static void stationHit(gentity_t *self,gentity_t *other,gentity_t *activator) {
     stationFired[activator->s.number]++;
 }
+static void testStationTargets(void) {
+    extern void target_modify_use(gentity_t *,gentity_t *,gentity_t *);
+    extern void target_kill_use(gentity_t *,gentity_t *,gentity_t *);
+    extern void lmd_flagplayer_use(gentity_t *,gentity_t *,gentity_t *);
+    static gentity_t action;
+    static gclient_t client;
+    gentity_t *runtime=&g_entities[MAX_CLIENTS];
+    level.num_entities=MAX_CLIENTS+1;
+    runtime->s.number=MAX_CLIENTS;
+    runtime->inuse=qtrue;
+    runtime->targetname="q_start";
+    action.inuse=qtrue;
+    action.target="q_start";
+    action.target2="lmyureset";
+    action.target3="1";
+    target_modify_use(&action,NULL,NULL);
+    CHECK(runtime->inuse && runtime->targetname && !runtime->Lmd.spawnData);
+    action.count=4;
+    lmd_flagplayer_use(&action,NULL,NULL);
+    target_kill_use(&action,NULL,NULL);
+    runtime->client=&client;
+    runtime->inuse=qfalse;
+    lmd_flagplayer_use(&action,NULL,runtime);
+    CHECK(!client.Lmd.playerFlags);
+    runtime->inuse=qtrue;
+    lmd_flagplayer_use(&action,NULL,runtime);
+    CHECK(client.Lmd.playerFlags==4);
+    memset(runtime,0,sizeof(*runtime));
+    level.num_entities=0;
+}
+
 static void testStationDelay(void) {
     extern void Use_Target_Delay(gentity_t *,gentity_t *,gentity_t *);
     static gclient_t clients[2];
@@ -669,6 +700,7 @@ int main(void) {
     dllEntry(mockEngine);
     testVehicleState();
     testStationDelay();
+    testStationTargets();
     testRescue();
     testModelGeometry();
     testModelPrediction();

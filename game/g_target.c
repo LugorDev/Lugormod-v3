@@ -1362,7 +1362,11 @@ const entityInfo_t target_kill_info = {
 
 void target_kill_use(gentity_t* self, gentity_t* other, gentity_t* activator)
 {
+    if (!activator || !activator->inuse)
+        return;
     G_ActivateBehavior(self, BSET_USE);
+    if (!activator->inuse)
+        return;
     G_Damage(activator, NULL, NULL, NULL, NULL, 100000, DAMAGE_NO_PROTECTION, MOD_TELEFRAG);
 }
 

@@ -3399,7 +3399,7 @@ void lmd_drop(gentity_t* ent)
 
 void lmd_flagplayer_use(gentity_t* self, gentity_t* other, gentity_t* activator)
 {
-    if (!activator->client)
+    if (!activator || !activator->inuse || !activator->client)
         return;
     if (self->count > 0)
         activator->client->Lmd.playerFlags |= self->count;
@@ -5982,8 +5982,11 @@ void target_modify_use(gentity_t* self, gentity_t* other, gentity_t* activator)
     SpawnData_t* backupSpawn;
     while (ent = G_Find(ent, FOFS(targetname), self->target))
     {
+        // Runtime entities can share a targetname without a spawnstring to rebuild.
+        if (ent == self || !ent->Lmd.spawnData)
+            continue;
         backupSpawn = cloneSpawnstring(ent->Lmd.spawnData);
-        if (*self->target2 && *self->target3)
+        if (self->target2 && *self->target2 && self->target3 && *self->target3)
             Lmd_Entities_setSpawnstringKey(ent->Lmd.spawnData, self->target2, self->target3);
         if (!spawnEntity(ent, ent->Lmd.spawnData))
             spawnEntity(ent, backupSpawn);
