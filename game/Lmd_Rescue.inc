@@ -184,10 +184,22 @@ static qboolean RescuePull(gentity_t *p,gentity_t *body){
     trace_t tr;
     int slot=body->s.number;
     trap_Trace(&tr,ps->origin,playerMins,high,end,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
-    if(tr.startsolid || tr.allsolid || tr.fraction<.1f)return qfalse;
-    VectorCopy(tr.endpos,end);
+    if(tr.startsolid || tr.allsolid)return qfalse;
+    if(tr.fraction<1){
+        // Try the same step height as player movement. Sweep all three legs
+        // with the prone hull so the body cannot pass through a wall or lintel.
+        vec3_t raised;
+        VectorCopy(ps->origin,raised);
+        raised[2]+=STEPSIZE;
+        trap_Trace(&tr,ps->origin,playerMins,high,raised,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
+        if(tr.startsolid || tr.allsolid || tr.fraction<=0)return qfalse;
+        VectorCopy(tr.endpos,raised);
+        end[2]=raised[2];
+        trap_Trace(&tr,raised,playerMins,high,end,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
+        if(tr.startsolid || tr.allsolid || tr.fraction<1)return qfalse;
+    }
     vec3_t floor;
-    VectorCopy(end,floor);floor[2]-=20;
+    VectorCopy(end,floor);floor[2]=ps->origin[2]-20;
     trap_Trace(&tr,end,playerMins,high,floor,slot,MASK_PLAYERSOLID&~CONTENTS_BODY);
     if(tr.startsolid || tr.fraction>=1 || tr.plane.normal[2]<.7f || !RescueSafe(tr.endpos,slot))return qfalse;
     VectorCopy(tr.endpos,ps->origin);
