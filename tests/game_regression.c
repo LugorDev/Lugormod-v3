@@ -481,6 +481,24 @@ int main(void) {
     Accounts_Prof_Register();
     Accounts_Stats_Register();
     Accounts_Inventory_Register();
+    {
+        extern qboolean Accounts_Inventory_Parse(char *, char *, void *, void *);
+        extern void Lmd_Arrays_RemoveAllElements(void **);
+        iObjectList_t items = {0};
+        char first[] = "\"upcount\" {name,Token,property,questA,max,10,count,1}";
+        char second[] = "\"upcount\" {name,Token,property,questB,max,10,count,1}";
+        CHECK(Accounts_Inventory_Parse("inventory", first, &items, NULL));
+        CHECK(Accounts_Inventory_Parse("inventory", second, &items, NULL));
+        CHECK(items.count == 2);
+        CHECK(Accounts_Inventory_Parse("inventory", first, &items, NULL));
+        CHECK(items.count == 2);
+        char desc[128];
+        items.objects[0]->describe(items.objects[0], desc, sizeof(desc));
+        CHECK(strstr(desc, "^22^3 out of"));
+        for (unsigned int i = 0; i < items.count; ++i)
+            Inventory_DestroyObject(items.objects[i]);
+        Lmd_Arrays_RemoveAllElements((void **)&items.objects);
+    }
     Ach_Register();
     Ach_Init();
     Accounts_CustomSkills_Register();

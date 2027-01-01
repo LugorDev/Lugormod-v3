@@ -267,7 +267,8 @@ qboolean Inventory_TryCombine(iObject_t *obj, iObject_t *targ){
 		if(field->flags != COMBINE_IGNORE)
 			canMerge = qtrue;
 		if(field->flags == COMBINE_MATCH){
-			if(!BG_CompareFields(field, (byte *)obj, (byte *)targ))
+			// Definition offsets refer to the item payload, not the inventory wrapper.
+			if(!BG_CompareFields(field, (byte *)obj->data, (byte *)targ->data))
 				return qfalse;
 		}
 		field++;
