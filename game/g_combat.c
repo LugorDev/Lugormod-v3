@@ -2236,8 +2236,8 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 		}
 	}
 
-	HiRuns_PlayerDied(self);
 	Rescue_Death(self,meansOfDeath);
+	HiRuns_PlayerDied(self);
 
 	//Lugormod remove hook entities
 	if (self->client->hook)

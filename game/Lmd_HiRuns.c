@@ -472,10 +472,15 @@ void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount
 	}
 }
 
+static qboolean HiRuns_TryFinish(LmdHiRun_t *run);
+
 void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 	if (!player || !player->client || !runName || !runName[0]) {
 		return;
 	}
+
+	if (Rescue_Pending(player->s.number) || player->client->ps.pm_type == PM_DEAD)
+		return;
 
 	int runIndex = HiRuns_FindIndex(runName);
 	LmdHiRun_t *run = HiRuns_GetRun(runIndex);
@@ -518,6 +523,17 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 		return;
 	}
 
+	if (!HiRuns_TryFinish(run))
+		Disp(player, "^3Waiting for a teammate to be revived.");
+}
+
+static qboolean HiRuns_TryFinish(LmdHiRun_t *run) {
+	// A runner can go down after marking their finish. Keep their mark, but
+	// hold the shared result until every participant is back on their feet.
+	for (int i = 0; i < run->participantCount; i++) {
+		if (Rescue_Pending(run->participants[i]))
+			return qfalse;
+	}
 	int durationMs = level.time - run->startTime;
 	char playersLabel[LMD_HIRUNS_PLAYERS_LEN];
 	HiRuns_BuildPlayersLabel(run, playersLabel, sizeof(playersLabel));
@@ -543,6 +559,18 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 	}
 
 	HiRuns_ResetRunState(run);
+	return qtrue;
+}
+
+void HiRuns_PlayerRevived(gentity_t *player) {
+	if (!player || !player->client || !player->client->Lmd.hiRuns.running)
+		return;
+	LmdHiRun_t *run = HiRuns_GetRun(HiRuns_GetClientRunIndex(player->client));
+	if (!run || !run->active || !HiRuns_IsParticipant(run, player->s.number))
+		return;
+	if (HiRuns_AllStopped(run) && HiRuns_TryFinish(run))
+		return;
+	HiRuns_SyncTimer(player);
 }
 
 static void HiRuns_TerminalCleanup(gentity_t *ent) {
@@ -605,6 +633,8 @@ void HiRuns_PlayerDied(gentity_t *player) {
 		return;
 
 	if (run->active) {
+		if (Rescue_Pending(player->s.number))
+			return;
 		// Everyone shares the attempt, even after marking an individual finish.
 		HiRuns_AbortRun(run, "^3Run canceled: a participant died.");
 	} else {

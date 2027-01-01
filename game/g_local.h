@@ -686,6 +686,7 @@ void InitBodyQue (void);
 void ClientSpawn( gentity_t *ent );
 void ClientRevive(gentity_t *ent, vec3_t pos);
 void Rescue_Clear(int slot);
+qboolean Rescue_Pending(int slot);
 void Rescue_Death(gentity_t *p,int mod);
 void Rescue_Hurt(gentity_t *p);
 void Rescue_Input(gentity_t *p,usercmd_t *cmd);

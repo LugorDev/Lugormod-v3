@@ -1,3 +1,5 @@
+#include "Lmd_HiRuns.h"
+
 // One rescue per live client slot. Reset on spawn, disconnect and map init.
 // partner is slot+1. The downed side owns consent and the deadline.
 enum { R_OFF, R_CALL, R_WAIT, R_MARK, R_NEAR, R_DRAG, R_PULL, R_AID, R_RECEIVE, R_BLOCK, R_HIT, R_UP, R_SAVED };
@@ -42,12 +44,20 @@ static void RescueRelease(int i){
         cl->ps.forceHandExtendTime=level.time;
     }
 }
-void Rescue_Clear(int i){
+qboolean Rescue_Pending(int i){
+    return i>=0 && i<MAX_CLIENTS && rescues[i].until!=0;
+}
+static void Rescue_Reset(int i){
     if(i<0 || i>=MAX_CLIENTS)return;
     RescueRelease(i);
     if(rescues[i].lastMode && Lmd_HasRescue(&g_entities[i]))
         trap_SendServerCommand(i,"lmdpanel rescue 0 -1 0 0");
     memset(&rescues[i],0,sizeof(rescues[i]));
+}
+void Rescue_Clear(int i){
+    qboolean abandoned=Rescue_Pending(i);
+    Rescue_Reset(i);
+    if(abandoned)HiRuns_PlayerDied(&g_entities[i]);
 }
 void Rescue_Death(gentity_t *p,int mod){
     int i=p->s.number;
@@ -278,9 +288,14 @@ static void RescueUpdate(int i){
             i,p->client->ps.origin[0],p->client->ps.origin[1],p->client->ps.origin[2]);
         RescueRelease(i);RescueNotice(i,R_BLOCK);return;
     }
-    Rescue_Clear(j);
+    // Only an in-place revival may carry an active attempt into the new life.
+    Rescue_Reset(j);
     ClientRevive(body,pos);
-    if(body->health<=0)return;
+    if(body->health<=0){
+        HiRuns_PlayerDied(body);
+        return;
+    }
+    HiRuns_PlayerRevived(body);
     G_SetAnim(body,SETANIM_BOTH,BOTH_GETUP1,SETANIM_FLAG_OVERRIDE|SETANIM_FLAG_HOLD,100);
     body->client->ps.weaponTime=max(body->client->ps.weaponTime,body->client->ps.torsoTimer);
     RescueNotice(i,R_SAVED);RescueNotice(j,R_UP);

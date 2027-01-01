@@ -568,6 +568,38 @@ static void testRescue(void) {
     cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
     CHECK(!Rescue_Busy(0));
     for(int i=0;i<3;i++)Rescue_Clear(i);
+    // Downed runners cannot finish, and a normal respawn/timeout cancels.
+    g_gametype.integer=GT_FFA;
+    HiRuns_TimerStart(body,"SoloRescue",1);
+    Rescue_Death(body,MOD_BLASTER);
+    HiRuns_PlayerDied(body);
+    CHECK(Rescue_Pending(1) && cl[1].Lmd.hiRuns.running);
+    level.time+=500;
+    HiRuns_TimerStop(body,"SoloRescue");
+    CHECK(cl[1].Lmd.hiRuns.running && !cl[1].Lmd.hiRuns.pendingStop);
+    Rescue_Clear(1);
+    CHECK(!cl[1].Lmd.hiRuns.runIndex);
+    HiRuns_TimerStart(body,"SoloRescue",1);
+    Rescue_Death(body,MOD_SUICIDE);
+    HiRuns_PlayerDied(body);
+    CHECK(!Rescue_Pending(1) && !cl[1].Lmd.hiRuns.running);
+
+    // A finish mark made before death cannot score while awaiting rescue.
+    HiRuns_TimerStart(med,"DuoRescue",2);
+    HiRuns_TimerStart(body,"DuoRescue",2);
+    level.time+=500;
+    HiRuns_TimerStop(body,"DuoRescue");
+    Rescue_Death(body,MOD_BLASTER);
+    HiRuns_PlayerDied(body);
+    HiRuns_TimerStop(med,"DuoRescue");
+    CHECK(cl[0].Lmd.hiRuns.pendingStop && cl[1].Lmd.hiRuns.pendingStop);
+    Rescue_Clear(1);
+    CHECK(!cl[0].Lmd.hiRuns.running && !cl[1].Lmd.hiRuns.running);
+    HiRuns_TimerStart(body,"DuoRescue",2);
+    Rescue_Death(body,MOD_BLASTER);
+    HiRuns_PlayerDied(body);
+    CHECK(!cl[1].Lmd.hiRuns.pendingStart);
+    Rescue_Clear(1);
     memset(g_entities,0,sizeof(*g_entities)*3);
     lmd_rescue.integer=0;g_gametype.integer=oldGame;level.time=0;level.maxclients=oldMax;
 }
@@ -701,7 +733,6 @@ int main(void) {
     testVehicleState();
     testStationDelay();
     testStationTargets();
-    testRescue();
     testModelGeometry();
     testModelPrediction();
     testModelLessPrediction();
@@ -1292,6 +1323,7 @@ int main(void) {
     for(int i=40;i<=42;i++) removeSpawnstring(g_entities[i].Lmd.spawnData);
     g_entities[0].client=g_entities[1].client=NULL;
 
+    testRescue();
     printf("Passed %d checks.\n", checks);
     return 0;
 }

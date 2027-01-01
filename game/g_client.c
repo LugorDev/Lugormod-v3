@@ -4526,8 +4526,12 @@ static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
 
+	lmdHiRunClient_t savedRun = client->Lmd.hiRuns;
 	ClientSpawn_ResetClient(ent, index);
-	if(rescuePos)client->Lmd.playerFlags=missionFlags;
+	if(rescuePos){
+		client->Lmd.playerFlags=missionFlags;
+		if(savedRun.running)client->Lmd.hiRuns=savedRun;
+	}
 
 	//Ravensoft had this before resetting, but meh.
 	ClientSpawn_SetupSkin(client, userinfo);
@@ -4755,8 +4759,8 @@ void ClientDisconnect( int clientNum ) {
 	updatePlayer(ent);
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
-	Rescue_Clear(clientNum);
 	HiRuns_ClientDisconnect(ent);
+	Rescue_Clear(clientNum);
 	extern void Editor_Disconnect(int slot);
 	Editor_Disconnect(clientNum);
 	Trade_Disconnect(clientNum);
