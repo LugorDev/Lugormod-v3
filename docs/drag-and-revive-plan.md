@@ -1,0 +1,22 @@
+# Dragging and revival proposal
+
+## Player experience
+
+Someone dies during the station mission. Their timed attempt ends immediately. Their partner can still pull them behind cover and bring them back to finish the mission without a leaderboard time. Revival never re-enters a HiRun or changes quest progress by itself.
+
+- Aim at a fallen ally. Tap Use to grab, walk to drag, tap again to release. Hold Use for three seconds while stationary to revive. Resolve the tap on release so beginning a revive never grabs the body.
+- Show the fallen player a 20-second rescue countdown, rescuer name and progress. Keep normal manual respawn available after the existing delay. A fresh respawn input, forced respawn or giving up ends rescue eligibility.
+- Start at 30 health with no bonus armor. Cancel on damage to the rescuer, lost sight, release, invalid ground or separation beyond 80 units. Show a short reason when blocked.
+- Use server text prompts for vanilla players and a contextual progress bar in LugormodJK. No new keybinds required. These timings and values are proposed tuning defaults.
+
+## Server implementation order
+
+1. **Eligibility and cleanup.** Opt in per server. Start with cooperative missions and same-team players. In free-for-all require explicit mission membership or the fallen player's consent. Exclude spectators, duels, vehicles, disintegration, falls into voids and other deaths without a recoverable body. Respect forced respawn and mission resets.
+2. **Body ownership.** Existing lmd_enableCorpseDrag handles ET_BODY copies made by MaintainBodyQueue during respawn. Track a rescue against the dead player before respawn, keyed by connection and life. Make old body copies ineligible. Keep at most one rescuer per player. Clear both ends on respawn, disconnect, team change, death, map change or timeout.
+3. **Movement.** Reuse the dragging animation and speed penalty. Trace the casualty hull across the ground, stop at walls and drop on excessive separation. Disallow attacks, vehicles and teleport shortcuts during dragging. Do not let rescue movement fire pickups, checkpoint or finish triggers.
+4. **Revive.** Recheck both players and trace for clear standing room on safe ground before restoring life. Block on failure and let the rescuer move the casualty. Use one server-authoritative completion path. Avoid duplicate corpses, kill credit, payouts, inventory duplication or a second quest entry.
+5. **UI and rollout.** Ship text prompts first, then client HUD. Keep revival disabled until the safety and compatibility checks pass. Preserve existing behavior for maps without rescue enabled.
+
+## Acceptance checks
+
+Test two real players on ctf1_station with both vanilla and LugormodJK clients. Cover slot zero, two simultaneous rescuers, death while dragging, fast respawn, slot reuse, forced respawn, slopes, doors, walls, hazards, quest resets and a blocked revive. Check that the body disappears exactly once, rewards are issued once and no time is saved after death. Test whether station exit events need a mission-specific adjustment to preserve access while a player waits for rescue.

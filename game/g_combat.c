@@ -5,6 +5,7 @@
 //#include "g_local.h"
 #include "b_local.h"
 #include "Lmd_SpecialSkills.h"
+#include "Lmd_HiRuns.h"
 #include "bg_saga.h"
 
 #include "Lmd_Accounts_Stats.h"
@@ -2234,6 +2235,8 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 			return;
 		}
 	}
+
+	HiRuns_PlayerDied(self);
 
 	//Lugormod remove hook entities
 	if (self->client->hook)

@@ -70,6 +70,7 @@ void Editor_Disconnect(int slot);
 static const char *terminalInfo="";
 static char panelLog[8192];
 static char timerStart[MAX_CLIENTS][128];
+static int timerCancels[MAX_CLIENTS];
 static const char *commandArgs[12];
 static char screens[MAX_CLIENTS][MAX_STRING_CHARS + 32];
 static char lastPrint[MAX_STRING_CHARS + 32];
@@ -115,6 +116,8 @@ static int QDECL mockEngine(int call, ...) {
     case G_SEND_SERVER_COMMAND: {
         int client = va_arg(args, int);
         const char *message = va_arg(args, const char *);
+        if (client>=0 && client<MAX_CLIENTS && !strcmp(message,"lmdpanel cancel"))
+            timerCancels[client]++;
         if (client>=0 && client<MAX_CLIENTS && !strncmp(message,"lmdpanel start ",15))
             Q_strncpyz(timerStart[client],message,sizeof(timerStart[client]));
         if (!strncmp(message,"lmdpanel ",9) || !strncmp(message,"jof_dialogue ",13)) {
@@ -1030,6 +1033,37 @@ int main(void) {
     Cmd_Achievements(b,0);
     CHECK(!strcmp(timerStart[0],timerStart[1]));
     HiRuns_ClientDisconnect(b);
+    // Death never scores a run. A pending queue keeps its surviving members.
+    memset(timerCancels,0,sizeof(timerCancels));
+    HiRuns_TimerStart(a,"SoloDeath",1);
+    HiRuns_PlayerDied(b);
+    CHECK(a->client->Lmd.hiRuns.running);
+    HiRuns_PlayerDied(a);
+    HiRuns_PlayerDied(a);
+    CHECK(!a->client->Lmd.hiRuns.runIndex && timerCancels[0]==1 && !timerCancels[1]);
+    a->client->ps.pm_type=PM_DEAD;
+    HiRuns_TimerStart(a,"SoloDeath",1);
+    CHECK(!a->client->Lmd.hiRuns.runIndex);
+    a->client->ps.pm_type=PM_NORMAL;
+    HiRuns_TimerStart(a,"PendingDeath",3);
+    HiRuns_TimerStart(b,"PendingDeath",3);
+    HiRuns_PlayerDied(b);
+    CHECK(a->client->Lmd.hiRuns.pendingStart && !b->client->Lmd.hiRuns.runIndex);
+    HiRuns_PlayerDied(a);
+    for(int order=0;order<2;order++){
+        HiRuns_TimerStart(a,"CoopDeath",2);
+        HiRuns_TimerStart(b,"CoopDeath",2);
+        CHECK(a->client->Lmd.hiRuns.running && b->client->Lmd.hiRuns.running);
+        level.time+=500;
+        HiRuns_TimerStop(a,"CoopDeath");
+        CHECK(a->client->Lmd.hiRuns.pendingStop);
+        HiRuns_PlayerDied(order?a:b);
+        CHECK(!a->client->Lmd.hiRuns.runIndex && !b->client->Lmd.hiRuns.runIndex);
+        CHECK(!a->client->Lmd.hiRuns.pendingStop && !b->client->Lmd.hiRuns.running);
+    }
+    CHECK(timerCancels[0]==3 && timerCancels[1]==2);
+    HiRuns_Save();
+    CHECK(!strstr(saved,"CoopDeath") && !strstr(saved,"SoloDeath"));
     level.num_entities=43;
     char *data[]={
         "classname,lmd_terminal,cmd,Enter,cmd2,Exit,target2,gate,targetname,menu,",

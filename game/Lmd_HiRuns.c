@@ -403,6 +403,9 @@ void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount
 		return;
 	}
 
+	if (player->client->ps.pm_type == PM_DEAD || (player->s.eFlags & EF_DEAD))
+		return;
+
 	if (requiredCount < 1) {
 		requiredCount = 1;
 	}
@@ -591,6 +594,24 @@ void HiRuns_ShowTerminal(gentity_t *player, const char *runName) {
 	if (player->client->Lmd.lmdMenu.entityNum != 0)
 		lmd_menu_exit(player);
 	lmd_menu_enter(player, menu);
+}
+
+void HiRuns_PlayerDied(gentity_t *player) {
+	if (!player || !player->client || player->s.number < 0 || player->s.number >= MAX_CLIENTS)
+		return;
+
+	LmdHiRun_t *run = HiRuns_GetRun(HiRuns_GetClientRunIndex(player->client));
+	if (!run || !HiRuns_IsParticipant(run, player->s.number))
+		return;
+
+	if (run->active) {
+		// Everyone shares the attempt, even after marking an individual finish.
+		HiRuns_AbortRun(run, "^3Run canceled: a participant died.");
+	} else {
+		HiRuns_RemoveParticipant(run, player->s.number);
+		HiRuns_ClearClientState(player->client);
+		Disp(player, "^3Removed from the run queue because you died.");
+	}
 }
 
 void HiRuns_ClientDisconnect(gentity_t *player) {
