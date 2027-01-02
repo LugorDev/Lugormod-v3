@@ -713,6 +713,24 @@ static void testMind(void){
     CHECK(drive.buttons==BUTTON_ATTACK);
     Cine_Stop(0);
     CHECK(Mind_Owner(MAX_CLIENTS)==-1);
+    // Returning to AI should leave the next level.time - 50 command usable.
+    CHECK(cl[2].ps.commandTime<level.time-FRAMETIME/2);
+    for(int repeat=0;repeat<3;repeat++){
+        level.time+=500;
+        cl[2].ps.commandTime=level.time+5000; // AI fallback advanced beyond the server
+        cl[0].ps.fd.forcePower=100;
+        mindHit=MAX_CLIENTS;
+        CHECK(Force_Telepathy_Start(p,&Force_Telepathy_Levels[2]));
+        mindHit=0;
+        cl[0].ps.fd.forcePowersActive|=1<<FP_TELEPATHY;
+        level.time+=25;
+        cmd->buttons=0;cmd->forwardmove=127;Cine_Input(p);
+        CHECK(Mind_NPCCommand(n,&drive) && drive.forwardmove==127);
+        CHECK(drive.serverTime-cl[2].ps.commandTime==25);
+        cl[2].ps.commandTime=drive.serverTime;
+        cmd->buttons=BUTTON_USE;Cine_Input(p);
+        CHECK(!Mind_Driving(0) && cl[2].ps.commandTime<level.time-FRAMETIME/2);
+    }
     for(int j=0;j<4;j++){
         CHECK(Mind_Take(p,n,15000));
         cl[0].ps.fd.forcePowersActive|=1<<FP_TELEPATHY;

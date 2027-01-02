@@ -38,6 +38,11 @@ void Cine_Stop(int slot){
     if(slot<0 || slot>=MAX_CLIENTS || !cineViews[slot].count)return;
     Cine_Unproject(slot);
     if(cineViews[slot].puppet){
+        gentity_t *npc=&g_entities[cineViews[slot].puppet];
+        // AI timestamps its next movement command half a frame in the past.
+        // Leave it one normal step so it won't synthesize repeated +100 ms steps.
+        if(npc->inuse && npc->NPC && npc->client && npc->health>0)
+            npc->client->ps.commandTime=level.time-FRAMETIME;
         cineViews[slot].puppet=0;
         if(g_entities[slot].client){
             forcedata_t *fd=&g_entities[slot].client->ps.fd;
@@ -119,6 +124,9 @@ qboolean Mind_Take(gentity_t *p,gentity_t *n,int duration){
     v->team=p->client->sess.sessionTeam;
     v->damage=p->client->ps.damageEvent;
     v->puppet=n->s.number;
+    // A prior AI command can be ahead of real time. Start on the server
+    // clock once per takeover so the next tick accepts movement immediately.
+    n->client->ps.commandTime=level.time;
     VectorCopy(n->client->ps.viewangles,v->angles);
     v->angles[PITCH]=AngleNormalize180(v->angles[PITCH]);
     v->angles[ROLL]=0;
