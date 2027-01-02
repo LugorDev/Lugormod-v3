@@ -1930,7 +1930,10 @@ void NPC_Think ( gentity_t *self)//, int msec )
     if(Mind_NPCCommand(self,&ucmd)){
         qboolean wasCombatMove=self->NPC->combatMove;
         self->NPC->combatMove=qtrue;
-        ClientThink(self->s.number,&ucmd);
+        // The AI path can advance commandTime ahead of the server. Avoid its
+        // synthetic 100 ms movement step when taking over on the same tick.
+        if(ucmd.serverTime>self->client->ps.commandTime)
+            ClientThink(self->s.number,&ucmd);
         if(self->inuse && self->NPC && self->client){
             self->NPC->combatMove=wasCombatMove;
             VectorCopy(self->r.currentOrigin,self->client->ps.origin);

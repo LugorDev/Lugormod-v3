@@ -166,8 +166,7 @@ qboolean ForceTelepathyCheckDirectNPCTarget( gentity_t *self, trace_t *tr, qbool
 	if ( traceEnt->s.number < MAX_CLIENTS )
 		return qfalse;
 
-	if (targetLive && traceEnt->NPC && (traceEnt->r.svFlags & SVF_NOTSINGLECLIENT) &&
-        Mind_Driving(traceEnt->r.singleClient))return qtrue;
+	if (targetLive && traceEnt->NPC && Mind_Owner(traceEnt->s.number)>=0)return qtrue;
     if ( targetLive && traceEnt->NPC ){ //hit an organic non-player
 		vec3_t	eyeDir;
 		if ( G_ActivateBehavior( traceEnt, BSET_MINDTRICK ) ){ //activated a script on him

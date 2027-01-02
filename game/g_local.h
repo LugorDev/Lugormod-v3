@@ -702,6 +702,7 @@ void Rescue_Clear(int slot);
 qboolean Rescue_Pending(int slot);
 void Rescue_Death(gentity_t *p,int mod);
 void Cine_Stop(int slot);
+int Mind_Owner(int target);
 qboolean Mind_Driving(int slot);
 qboolean Mind_Take(gentity_t *p,gentity_t *n,int duration);
 void Mind_FreeNPC(int target);

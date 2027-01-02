@@ -95,6 +95,7 @@ static int QDECL mockEngine(int call, ...) {
         memset(tr,0,sizeof(*tr));
         tr->fraction=rescueWall?0:1;
         if(mindHit){tr->entityNum=mindHit;tr->fraction=.3f;}
+        if(rescueWall)tr->startsolid=qtrue;
         if(rescueFloor){
             const float *from=va_arg(args,const float *);
             (void)va_arg(args,const float *);
@@ -685,6 +686,12 @@ static void testMind(void){
     CHECK(drive.forwardmove==127 && drive.buttons==BUTTON_ATTACK && drive.weapon==WP_BLASTER);
     CHECK(drive.angles[YAW]==ANGLE2SHORT(45));
     Cine_EndSimulation(qtrue);
+    CHECK(fabs(cl[0].ps.origin[0]-(100-88*.70710678))<.1 && fabs(cl[0].ps.origin[2]-38)<.1);
+    CHECK(!(n->r.svFlags&SVF_NOTSINGLECLIENT) && n->nextthink==level.time+1);
+    Cine_BeginSimulation();
+    rescueWall=qtrue;
+    Cine_EndSimulation(qtrue);
+    rescueWall=qfalse;
     CHECK(cl[0].ps.origin[0]==100 && cl[0].ps.origin[2]==22);
     Cine_BeginSimulation();
     level.time+=300;
@@ -692,6 +699,20 @@ static void testMind(void){
     cmd->buttons=BUTTON_USE;Cine_Input(p);
     CHECK(!Mind_Driving(0) && !(n->r.svFlags&SVF_NOTSINGLECLIENT) && !Mind_NPCCommand(n,&drive));
     CHECK(cl[0].ps.origin[0]==0 && cl[0].ps.weapon==WP_SABER);
+    cl[2].NPC_class=CLASS_KYLE;
+    cl[2].playerTeam=NPCTEAM_PLAYER;
+    cl[2].ps.weapon=n->s.weapon=WP_SABER;
+    cl[2].ps.saberHolstered=2;
+    mindHit=MAX_CLIENTS;
+    CHECK(Force_Telepathy_Start(p,&Force_Telepathy_Levels[2]));
+    mindHit=0;
+    CHECK(Mind_Driving(0) && Mind_Owner(MAX_CLIENTS)==0);
+    cl[0].ps.fd.forcePowersActive|=1<<FP_TELEPATHY;
+    cmd->buttons=BUTTON_ATTACK;cmd->rightmove=127;Cine_Input(p);
+    CHECK(Mind_NPCCommand(n,&drive) && drive.weapon==WP_SABER && drive.rightmove==127);
+    CHECK(drive.buttons==BUTTON_ATTACK);
+    Cine_Stop(0);
+    CHECK(Mind_Owner(MAX_CLIENTS)==-1);
     for(int j=0;j<4;j++){
         CHECK(Mind_Take(p,n,15000));
         cl[0].ps.fd.forcePowersActive|=1<<FP_TELEPATHY;

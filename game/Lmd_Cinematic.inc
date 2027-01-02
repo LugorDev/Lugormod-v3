@@ -8,7 +8,7 @@ typedef struct {
 } cinePoint_t;
 typedef struct {
     int count, start, team, damage, index;
-    int puppet, oldRecipient, inputTime, lastAngles[2];
+    int puppet, inputTime, lastAngles[2];
     usercmd_t drive;
     qboolean armed, projected;
     cinePoint_t points[CINE_MAX_POINTS];
@@ -38,11 +38,6 @@ void Cine_Stop(int slot){
     if(slot<0 || slot>=MAX_CLIENTS || !cineViews[slot].count)return;
     Cine_Unproject(slot);
     if(cineViews[slot].puppet){
-        gentity_t *npc=&g_entities[cineViews[slot].puppet];
-        if(npc->r.singleClient==slot){
-            npc->r.svFlags&=~SVF_NOTSINGLECLIENT;
-            npc->r.singleClient=cineViews[slot].oldRecipient;
-        }
         cineViews[slot].puppet=0;
         if(g_entities[slot].client){
             forcedata_t *fd=&g_entities[slot].client->ps.fd;
@@ -67,7 +62,7 @@ static qboolean Cine_Eligible(gentity_t *p){
 qboolean Mind_Driving(int slot){
     return slot>=0 && slot<MAX_CLIENTS && cineViews[slot].puppet!=0;
 }
-static int Mind_Owner(int target){
+int Mind_Owner(int target){
     if(cineCount && target>=MAX_CLIENTS && target<ENTITYNUM_WORLD)
         for(int i=0;i<MAX_CLIENTS;i++)if(cineViews[i].puppet==target)return i;
     return -1;
@@ -80,16 +75,35 @@ static qboolean Mind_Target(gentity_t *n){
     if(!n || !n->inuse || n->s.number<MAX_CLIENTS || n->s.number>=ENTITYNUM_WORLD ||
        n->s.eType!=ET_NPC || !n->NPC || !n->client || n->health<=0 ||
        n->client->ps.m_iVehicleNum || n->client->ps.emplacedIndex ||
-       n->client->ps.weapon==WP_NONE || n->client->ps.weapon==WP_SABER ||
+       (n->client->ps.weapon==WP_NONE && n->client->NPC_class!=CLASS_KYLE) ||
+       (n->client->ps.weapon==WP_SABER && n->client->NPC_class!=CLASS_KYLE) ||
        n->NPC->charmedTime>level.time || (n->r.svFlags&(SVF_NOCLIENT|SVF_ICARUS_FREEZE|SVF_SINGLECLIENT)) ||
        (n->NPC->scriptFlags&(SCF_NO_FORCE|SCF_NO_MIND_TRICK|SCF_FORCED_MARCH|SCF_DONT_FIRE)))return qfalse;
     switch(n->client->NPC_class){
+    case CLASS_KYLE:
     case CLASS_STORMTROOPER: case CLASS_SWAMPTROOPER: case CLASS_IMPERIAL:
     case CLASS_BESPIN_COP: case CLASS_COMMANDO: case CLASS_REBEL: case CLASS_GRAN:
     case CLASS_RODIAN: case CLASS_TRANDOSHAN: case CLASS_WEEQUAY: case CLASS_IMPWORKER:
         return qtrue;
     default:return qfalse;
     }
+}
+
+// Trace the camera from the NPC, not the caster. Keep aim independent of wall distance.
+static void Mind_Chase(cineView_t *v){
+    const playerState_t *ps=&g_entities[v->puppet].client->ps;
+    vec3_t pivot, goal, forward, up;
+    vec3_t mins={-4,-4,-4},maxs={4,4,4};
+    trace_t hit;
+    VectorCopy(ps->origin,pivot);
+    pivot[2]+=ps->viewheight;
+    AngleVectors(v->angles,forward,NULL,up);
+    VectorMA(pivot,-88.f,forward,goal);
+    VectorMA(goal,16.f,up,goal);
+    trap_Trace(&hit,pivot,mins,maxs,goal,v->puppet,MASK_SOLID|CONTENTS_PLAYERCLIP);
+    if(hit.startsolid || hit.allsolid)VectorCopy(pivot,v->eye);
+    else if(hit.fraction<1.f)VectorCopy(hit.endpos,v->eye);
+    else VectorCopy(goal,v->eye);
 }
 
 qboolean Mind_Take(gentity_t *p,gentity_t *n,int duration){
@@ -105,12 +119,10 @@ qboolean Mind_Take(gentity_t *p,gentity_t *n,int duration){
     v->team=p->client->sess.sessionTeam;
     v->damage=p->client->ps.damageEvent;
     v->puppet=n->s.number;
-    v->oldRecipient=n->r.singleClient;
-    n->r.svFlags|=SVF_NOTSINGLECLIENT;
-    n->r.singleClient=p->s.number;
-    VectorCopy(n->client->ps.origin,v->eye);
-    v->eye[2]+=n->client->ps.viewheight;
     VectorCopy(n->client->ps.viewangles,v->angles);
+    v->angles[PITCH]=AngleNormalize180(v->angles[PITCH]);
+    v->angles[ROLL]=0;
+    Mind_Chase(v);
     for(int k=0;k<2;k++)v->lastAngles[k]=p->client->pers.cmd.angles[k];
     p->client->ps.eFlags^=EF_TELEPORT_BIT;
     return qtrue;
@@ -124,7 +136,7 @@ static qboolean Mind_Valid(int i){
         level.time-v->start<v->points[0].ms && Mind_Target(n) &&
         p->client->ps.fd.forcePowerLevel[FP_TELEPATHY]>=FORCE_LEVEL_3 &&
         (p->client->ps.fd.forcePowersActive&(1<<FP_TELEPATHY)) &&
-        n->r.singleClient==i && (n->r.svFlags&SVF_NOTSINGLECLIENT);
+        !(n->r.svFlags&SVF_NOTSINGLECLIENT);
 }
 
 qboolean Mind_NPCCommand(gentity_t *n,usercmd_t *out){
@@ -135,6 +147,8 @@ qboolean Mind_NPCCommand(gentity_t *n,usercmd_t *out){
     // Do not replay held fire or movement on packet loss.
     memset(out,0,sizeof(*out));
     if(level.time-v->inputTime<250)*out=v->drive;
+    // AI ordinarily runs at 20 Hz. A controlled NPC should follow the server tick.
+    n->nextthink=level.time+1;
     out->serverTime=level.time;
     out->weapon=n->client->ps.weapon;
     for(int k=0;k<3;k++)out->angles[k]=ANGLE2SHORT(v->angles[k])-n->client->ps.delta_angles[k];
@@ -245,9 +259,7 @@ void Cine_EndSimulation(qboolean frame){
         }
         if(v->puppet){
             if(!Mind_Valid(i)){Cine_Stop(i);continue;}
-            playerState_t *npc=&g_entities[v->puppet].client->ps;
-            VectorCopy(npc->origin,v->eye);
-            v->eye[2]+=npc->viewheight;
+            if(frame)Mind_Chase(v);
         }else if(frame)Cine_Sample(v,level.time-v->start);
         if(!v->count)continue;
         playerState_t *ps=&p->client->ps;
@@ -262,6 +274,7 @@ void Cine_EndSimulation(qboolean frame){
         v->projected=qtrue;
         VectorCopy(v->eye,ps->origin);
         VectorCopy(v->angles,ps->viewangles);
+        if(v->puppet)ps->viewangles[PITCH]+=2.f; // converge on the aim line at mid-range
         VectorClear(ps->velocity);
         ps->viewheight=0;
         ps->weapon=WP_NONE;
