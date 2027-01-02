@@ -77,7 +77,7 @@ static char lastPrint[MAX_STRING_CHARS + 32];
 #define CHECK(condition) do { checks++; if (!(condition)) { \
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
-static qboolean rescueWall,rescueFloor,rescueSnag;
+static qboolean rescueWall,rescueFloor,rescueSnag,doorRider;
 static int QDECL mockEngine(int call, ...) {
     va_list args;
     va_start(args, call);
@@ -101,17 +101,26 @@ static int QDECL mockEngine(int call, ...) {
         }
         break;
     }
-    case G_POINT_CONTENTS:
     case G_ENTITIES_IN_BOX:
+        if (doorRider) {
+            (void)va_arg(args, const float *);
+            (void)va_arg(args, const float *);
+            va_arg(args, int *)[0] = 0;
+            va_end(args);
+            return 1;
+        }
+        // fall through
+    case G_POINT_CONTENTS:
         va_end(args);
         return 0;
     case G_LINKENTITY:
     case G_UNLINKENTITY: {
         gentity_t *ent = va_arg(args, gentity_t *);
         ent->r.linked = call == G_LINKENTITY;
-        ent->s.solid = 0;
+        ent->s.solid = doorRider && ent->s.number == MAX_CLIENTS ? 24 | (1 << 8) | (72 << 16) : 0;
         break;
     }
+    case G_ICARUS_MAINTAINTASKMANAGER:
     case G_ICARUS_FREEENT:
     case G_LOCATE_GAME_DATA:
         break;
@@ -171,6 +180,14 @@ static int QDECL mockEngine(int call, ...) {
         fileHandle_t *handle = va_arg(args, fileHandle_t *);
         int mode = va_arg(args, int);
         if (mode == FS_READ) {
+            if (!strncmp(path, "models/players/", 15)) {
+                CHECK(!strncmp(path, "models/players/jedi_hm/", 23));
+                *handle = (!strcmp(path, "models/players/jedi_hm/head_a1.skin") ||
+                           !strcmp(path, "models/players/jedi_hm/torso_b1.skin") ||
+                           !strcmp(path, "models/players/jedi_hm/lower_b1.skin")) ? 3 : 0;
+                va_end(args);
+                return *handle ? 100 : -1;
+            }
             if(strstr(path,"/builder/") || !strcmp(path,"prof_titles.txt")){*handle=0;va_end(args);return -1;}
             CHECK(!strcmp(path, LMD_HIRUNS_FILE));
             *handle = 2;
@@ -431,6 +448,46 @@ static void testPredictionPool(void) {
     CHECK(box[0].r.linked && box[3].r.linked);
     CHECK(!box->r.contents && box->s.solid && desk->r.contents == CONTENTS_SOLID);
     CHECK(desk->r.mins[0] == -25 && desk->r.maxs[0] == 24);
+    // A non-square lift must keep its footprint and mover timing through both stops.
+    desk->classname = "lmd_door";
+    desk->s.eType = ET_MOVER;
+    int oldTime = level.time;
+    doorRider = qtrue;
+    g_entities[0].s.eType = ET_PLAYER;
+    g_entities[0].s.groundEntityNum = client.ps.groundEntityNum = desk->s.number;
+    VectorSet(client.ps.origin, 0, 0, 64);
+    for (int pass = 0; pass < 2; ++pass) {
+        desk->s.pos.trType = pass ? TR_NONLINEAR_STOP : TR_LINEAR_STOP;
+        desk->s.pos.trTime = 500 + pass * 1000;
+        desk->s.pos.trDuration = 1000;
+        VectorSet(desk->s.pos.trBase, pass*32, 0, pass*100);
+        VectorSet(desk->s.pos.trDelta, pass ? -32 : 32, 0, pass ? -100 : 100);
+        for (int t = 0; t <= 1000; t += 50) {
+            int now = desk->s.pos.trTime + t;
+            level.time = now;
+            G_RunMover(desk);
+            CHECK(fabsf(client.ps.origin[2] - desk->r.currentOrigin[2] - 64) < 0.001f);
+            CHECK(fabsf(client.ps.origin[0] - desk->r.currentOrigin[0]) < 0.001f);
+            Lmd_UpdateModelPrediction();
+            CHECK(!desk->s.solid && level.num_entities == MAX_CLIENTS + 5);
+            for (int j = 0; j < 4; j++) {
+                vec3_t at;
+                CHECK(box[j].r.linked && !box[j].r.contents && box[j].s.eType == ET_MOVER);
+                CHECK(box[j].s.pos.trTime == desk->s.pos.trTime);
+                BG_EvaluateTrajectory(&box[j].s.pos, now, at);
+                CHECK(Distance(at, box[j].r.currentOrigin) < 0.001f);
+                CHECK(fabsf(at[2] + (box[j].s.solid >> 16) - 32 - desk->r.currentOrigin[2] - 40) < 0.001f);
+            }
+        }
+    }
+    desk->classname = "misc_model_breakable";
+    doorRider = qfalse;
+    level.time = oldTime;
+    VectorClear(client.ps.origin);
+    desk->s.eType = ET_GENERAL;
+    G_SetOrigin(desk, vec3_origin);
+    Lmd_UpdateModelPrediction();
+    CHECK(box->s.eType == ET_GENERAL && box->s.pos.trType == TR_STATIONARY);
     client.ps.origin[0] = 24 + 256;
     Lmd_UpdateModelPrediction();
     CHECK(!box[0].r.linked && !box[3].r.linked);
@@ -891,11 +948,42 @@ static void testVehicleState(void) {
     CHECK(!orphan.nextthink);
 }
 
+extern vmCvar_t g_checkSkin;
+qboolean ClientModelChanged(gentity_t *ent, char *userinfo, char *model);
+
+static void testPlayerSkin(void) {
+    static gclient_t client;
+    static gentity_t player;
+    char model[MAX_QPATH];
+    int oldCheck = g_checkSkin.integer;
+    player.client = &client;
+    g_checkSkin.integer = 1;
+    ClientModelChanged(&player, "\\model\\lumaya/head_a1|torso_b3|lower_b1", model);
+    CHECK(!strcmp(model, "lumaya/head_a1|torso_b3|lower_b1"));
+    ClientModelChanged(&player, "\\model\\jedi_custom/head_a|torso_b|lower_c", model);
+    CHECK(!strcmp(model, "jedi_custom/head_a|torso_b|lower_c"));
+    ClientModelChanged(&player, "\\model\\jedi_hm/head_a1|torso_b1|lower_b1", model);
+    CHECK(!strcmp(model, "jedi_hm/head_a1|torso_b1|lower_b1"));
+    ClientModelChanged(&player, "\\model\\jedi_hm/head_a1|torso_b1|lower_missing", model);
+    CHECK(!strcmp(model, "kyle"));
+    ClientModelChanged(&player, "\\model\\jedi_hm/head_a1|torso_b1", model);
+    CHECK(!strcmp(model, "kyle"));
+    ClientModelChanged(&player, "\\model\\LuKe/head_a1|torso_b1|lower_b1", model);
+    CHECK(!strcmp(model, "kyle"));
+    ClientModelChanged(&player, "\\model\\lumaya/default", model);
+    CHECK(!strcmp(model, "lumaya/default"));
+    g_checkSkin.integer = 0;
+    ClientModelChanged(&player, "\\model\\luke/head_a1|torso_b1|lower_b1", model);
+    CHECK(!strcmp(model, "luke/head_a1|torso_b1|lower_b1"));
+    g_checkSkin.integer = oldCheck;
+}
+
 int main(void) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(reportException);
 #endif
     dllEntry(mockEngine);
+    testPlayerSkin();
     testVehicleState();
     testStationDelay();
     testStationTargets();

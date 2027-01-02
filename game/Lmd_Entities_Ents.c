@@ -269,7 +269,9 @@ void Lmd_UpdateModelPrediction(void)
             e->s.solid = e->Lmd.savedSolid;
         e->Lmd.savedSolid = 0;
         if (!e->r.linked || !(e->r.contents & CONTENTS_SOLID) || !e->s.solid ||
-            e->r.bmodel || e->s.pos.trType != TR_STATIONARY ||
+            e->r.bmodel || (e->s.pos.trType != TR_STATIONARY &&
+                !(e->s.eType == ET_MOVER && e->classname && !Q_stricmp(e->classname, "lmd_door") &&
+                  (e->s.pos.trType == TR_LINEAR_STOP || e->s.pos.trType == TR_NONLINEAR_STOP))) ||
             (e->r.svFlags & (SVF_NOCLIENT | SVF_SINGLECLIENT | SVF_NOTSINGLECLIENT)) ||
             (e->s.eFlags & EF_NODRAW)) continue;
         d = PredictionDistance(e);
@@ -331,9 +333,19 @@ void Lmd_UpdateModelPrediction(void)
             int solid = tiles[j].solid;
             int r = solid & 255;
             VectorAdd(e->r.currentOrigin, tiles[j].center, pos);
-            if (box->r.linked && box->s.solid == solid && VectorCompare(pos, box->r.currentOrigin))
-                continue;
-            G_SetOrigin(box, pos);
+            // The client uses its predicted ground entity for mover compensation.
+            // Copy timing even at a reversal where the origin has not changed.
+            qboolean relink = !box->r.linked || box->s.solid != solid || !VectorCompare(pos, box->r.currentOrigin);
+            if (e->s.eType == ET_MOVER) {
+                box->s.eType = ET_MOVER;
+                box->s.pos = e->s.pos;
+                VectorAdd(e->s.pos.trBase, tiles[j].center, box->s.pos.trBase);
+                VectorCopy(pos, box->r.currentOrigin);
+            } else {
+                box->s.eType = ET_GENERAL;
+                G_SetOrigin(box, pos);
+            }
+            if (!relink) continue;
             VectorSet(box->r.mins, -r, -r, -((solid >> 8) & 255));
             VectorSet(box->r.maxs, r, r, (solid >> 16) - 32);
             trap_LinkEntity(box);
@@ -1766,9 +1778,12 @@ void lmd_door(gentity_t* ent)
 
 
     SpawnEntModel(ent, qtrue, qfalse);
-    //Hack to get a mover scaled
-    ent->s.modelindex2 = ent->s.modelindex;
-    ent->s.modelindex = G_ModelIndex("models/items/datapad.glm");
+    // Clients use the primary index for inline brush collision.
+    if (!ent->r.bmodel) {
+        ent->Lmd.predictModel = (ent->r.contents & CONTENTS_SOLID) ? qtrue : qfalse;
+        ent->s.modelindex2 = ent->s.modelindex;
+        ent->s.modelindex = G_ModelIndex("models/items/datapad.glm");
+    }
 
     // default wait of 2 seconds
     if (!ent->wait)

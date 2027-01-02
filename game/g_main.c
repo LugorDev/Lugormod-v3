@@ -1004,7 +1004,7 @@ static cvarTable_t		gameCvarTable[] = {
 		"This is the maximum force level that players can get.  Changing this may hamper the jedi profession."
 	},
 	{ &g_checkSkin, "g_checkSkin", "1", CVAR_ARCHIVE, 0, qfalse, qfalse,
-		"Stop players from using skin setups that might result in invisible or untextured players."
+		"Validate multipart skins on original Jedi Academy models. Custom model folders are client-side."
 	},
 	{ &g_gameMode, "g_gameMode", "0", CVAR_ARCHIVE|CVAR_LATCH|CVAR_SERVERINFO, 0, qfalse, qfalse,
 		"Settings for the lugormod-specific game modifiers.\n"
@@ -5536,7 +5536,8 @@ ContinueThink:
 		}
 
 		if ( ent->s.eType == ET_MOVER ) {
-			G_RunMover( ent );
+			// Network-only tiles follow their parent after physics. Never push riders twice.
+			if (!ent->Lmd.predictionHelper) G_RunMover( ent );
 			continue;
 		}
 
