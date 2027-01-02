@@ -2577,6 +2577,74 @@ void ClientUserNameChanged(gentity_t *ent, char *userinfo) {
 	}
 }
 
+// Original JKA model folders from assets0-3. Custom folders belong to the
+// client even if an administrator happens to have installed the same model.
+static qboolean Lmd_ValidPlayerSkin(const char *model) {
+	static const char *const multipart[] = {
+		"jedi_hf", "jedi_hm", "jedi_kdm", "jedi_rm", "jedi_tf", "jedi_zf"
+	};
+	static const char *const single[] = {
+		"alora", "alora2", "assassin_droid", "atst", "bespin_cop", "boba_fett", "chewbacca",
+		"chiss", "cultist", "desann", "galak", "gonk", "gran", "hazardtrooper", "howler",
+		"human_merc", "imperial", "imperial_worker", "interrogator", "jan", "jawa", "jedi",
+		"jeditrainer", "kyle", "lambdashuttle", "lando", "luke", "marka_ragnos", "monmothma",
+		"morgan", "mutant_rancor", "noghri", "prisoner", "probe", "protocol", "r2d2", "r5d2",
+		"rancor", "rax_joris", "rebel", "rebel_pilot", "reborn", "reborn_new", "reborn_twin",
+		"reelo", "rockettrooper", "rocks", "rodian", "rosh_penin", "saber_droid", "saboteur",
+		"sand_creature", "sentry", "shadowtrooper", "snowtrooper", "stormpilot", "stormtrooper",
+		"swamptrooper", "swoop", "tauntaun", "tavion", "tavion_new", "tie_bomber", "tie_fighter",
+		"trandoshan", "tusken", "ugnaught", "wampa", "weequay", "x-wing", "z-95"
+	};
+	char copy[MAX_QPATH], path[MAX_QPATH];
+	char *head, *torso, *lower, *pieces[3];
+	int i;
+
+	Q_strncpyz(copy, model, sizeof(copy));
+	head = strchr(copy, '/');
+	if (!head || head == copy || strchr(head + 1, '/') ||
+		strstr(copy, "..") || strchr(copy, '\\') || strchr(copy, ':'))
+		return qfalse;
+	*head++ = '\0';
+	if (strchr(copy, '|')) return qfalse;
+
+	for (i = 0; i < ARRAY_LEN(multipart); i++) {
+		if (!Q_stricmp(copy, multipart[i])) break;
+	}
+	if (i == ARRAY_LEN(multipart)) {
+		for (i = 0; i < ARRAY_LEN(single); i++) {
+			if (!Q_stricmp(copy, single[i])) return qfalse;
+		}
+		return qtrue;
+	}
+
+	// Query exact files so large directories cannot truncate the skin list.
+	torso = strchr(head, '|');
+	if (!torso) return qfalse;
+	*torso++ = '\0';
+	lower = strchr(torso, '|');
+	if (!lower) return qfalse;
+	*lower++ = '\0';
+	if (strncmp(head, "head_", 5) || strncmp(torso, "torso_", 6) ||
+		strncmp(lower, "lower_", 6) || strchr(lower, '|'))
+		return qfalse;
+
+	pieces[0] = head;
+	pieces[1] = torso;
+	pieces[2] = lower;
+	for (i = 0; i < 3; i++) {
+		fileHandle_t file = 0;
+		int length;
+		if (strlen(copy) + strlen(pieces[i]) + sizeof("models/players//.skin") > sizeof(path))
+			return qfalse;
+		Com_sprintf(path, sizeof(path), "models/players/%s/%s.skin", copy, pieces[i]);
+		length = trap_FS_FOpenFile(path, &file, FS_READ);
+		if (!file) return qfalse;
+		trap_FS_FCloseFile(file);
+		if (length <= 0) return qfalse;
+	}
+	return qtrue;
+}
+
 qboolean ClientModelChanged(gentity_t *ent, char *userinfo, char *model) {
 	gclient_t *client = ent->client;
 	int clientNum = ent->s.number;
@@ -2587,77 +2655,10 @@ qboolean ClientModelChanged(gentity_t *ent, char *userinfo, char *model) {
 	Q_strncpyz( model, Info_ValueForKey (userinfo, "model"), MAX_QPATH );
 
 
-	//Lugormod no more invisible ...
-	//this is a hackish and probably not so good way of doing it.
-	//I should check for the start jedi_ instead probably
-	//Custom models might not be set up this way so they might not
-	//work properly. There should be a cvar for disabling this check.
-	/*
-	char *p;
-	if (p = strchr(model, '|')) {
-	//Lugormod one of those three part models
-	if (p - 7 < model
-	|| Q_strncmp("head_", p - 7, 5)
-	|| strlen(p) < 18 
-	|| Q_strncmp("torso_", p + 1, 6)
-	|| Q_strncmp("lower_", p + 10, 6)) {
-	Q_strncpyz(model, "kyle", sizeof(model));
+	if (g_checkSkin.integer && strchr(model, '|') && !Lmd_ValidPlayerSkin(model)) {
+		// model is a pointer to the caller's MAX_QPATH buffer.
+		Q_strncpyz(model, "kyle", MAX_QPATH);
 	}
-	}
-	*/
-	if (g_checkSkin.integer) {
-
-		char *h, *t, *l, *ms;
-		ms = G_NewString(model);
-
-		if (t = strchr(ms, '|')) {
-			qboolean keepmodel = qfalse;
-			*t++ = '\0';
-			if (h = strchr(ms, '/')) {
-				*h++ = '\0';
-				if (l = strchr(t, '|')) {
-					*l++ = '\0';
-					if (Q_strncmp("head_", h, 5) == 0
-						&& Q_strncmp("torso_", t, 6) == 0
-						&& Q_strncmp("lower_", l, 6) == 0){
-							char buf[1024];
-							char *sp;
-							int fCount = trap_FS_GetFileList(va("models/players/%s",ms), ".skin", buf, sizeof(buf));
-							int checked = 3;
-							sp = buf;
-							while ( fCount-- && checked) {
-								if (!Q_stricmp(va("%s.skin", l), sp)
-									|| !Q_stricmp(va("%s.skin", h), sp)
-									|| !Q_stricmp(va("%s.skin", t), sp))
-								{
-									checked--;
-								}
-								/*
-								if (!Q_strncmp(l, sp, 
-								strlen(l))
-								|| !Q_strncmp(h, sp,
-								strlen(h))
-								|| !Q_strncmp(t, sp,
-								strlen(t))){
-								checked--;
-								}
-								*/
-								sp += strlen(sp) + 1;
-							}
-							if (!checked) {
-								keepmodel = qtrue;
-							}
-					}
-				}
-			}
-			if (!keepmodel) {
-				Q_strncpyz(model, "kyle", sizeof(model));
-			}
-		}
-
-		G_Free(ms);
-	}
-	//end Lugormod fix illegal skins
 
 	if (d_perPlayerGhoul2.integer)
 	{
