@@ -1767,7 +1767,16 @@ weaponEntry_t *weaponEntries[WP_NUM_WEAPONS] = {
 	//WP_TURRET,
 };
 
+static qboolean UsesDC17(const gclient_t *cl) {
+#ifdef LMD_GUNSLINGER_TEST
+	if (cl && cl->testRole == TEST_GUNSLINGER) return qtrue;
+#endif
+	return cl && cl->jetTrooper.active;
+}
+
 int Weapon_FireRate(gentity_t *ent, weapon_t weaponNum, qboolean altFire) {
+	if (weaponNum == WP_BRYAR_PISTOL && !altFire && UsesDC17(ent->client))
+		return 250;
 	weaponEntry_t *weapon = weaponEntries[weaponNum];
 	if(altFire) {
 		if(!weapon || weapon->secondary.launcher.rate <= 0)
@@ -1853,6 +1862,24 @@ qboolean Weapon_Fire(gentity_t *ent, weapon_t weaponNum, qboolean altFire) {
 	}
 
 	weaponFire_t *data = (altFire) ? &weapon->secondary : &weapon->primary;
+
+	// Per-shot copy: other professions share the original weapon table.
+	weaponFire_t jetShot;
+	if ((weaponNum == WP_BRYAR_PISTOL && UsesDC17(ent->client)) ||
+		(weaponNum == WP_ROCKET_LAUNCHER && ent->client && ent->client->jetTrooper.active)) {
+		if (altFire) return qtrue;
+		jetShot = *data;
+		data = &jetShot;
+		if (weaponNum == WP_ROCKET_LAUNCHER) {
+			if (level.time < ent->client->jetTrooper.rocketReady) return qtrue;
+			ent->client->jetTrooper.rocketReady = level.time + 7000;
+			ent->client->ps.ammo[AMMO_ROCKETS] = 0;
+			ent->client->ps.rocketLockIndex = ENTITYNUM_NONE;
+			data->projectile.velocity = 1200;
+		} else {
+			data->projectile.velocity = 3400;
+		}
+	}
 
 	if(data->projectiles == 0)
 		data->fire(ent, NULL, data);

@@ -278,6 +278,13 @@ bool Update( Vehicle_t *pVeh, const usercmd_t *pUcmd )
 // ProcessMoveCommands the Vehicle.
 static void ProcessMoveCommands( Vehicle_t *pVeh )
 {
+	// A speeder can be partially detached during spawn or teardown.
+	if (!pVeh || !pVeh->m_pParentEntity || !pVeh->m_pVehicleInfo || !pVeh->m_vOrientation)
+		return;
+#ifdef _JK2MP
+	if (!pVeh->m_pParentEntity->playerState)
+		return;
+#endif
 //Lugormod size scaling
         /*
         float scaleh;
@@ -515,6 +522,13 @@ extern void AnimalProcessOri(Vehicle_t *pVeh);
 #endif
 void ProcessOrientCommands( Vehicle_t *pVeh )
 {
+	// A speeder can be partially detached during spawn or teardown.
+	if (!pVeh || !pVeh->m_pParentEntity || !pVeh->m_pVehicleInfo || !pVeh->m_vOrientation)
+		return;
+#ifdef _JK2MP
+	if (!pVeh->m_pParentEntity->playerState)
+		return;
+#endif
 	/********************************************************************************/
 	/*	BEGIN	Here is where make sure the vehicle is properly oriented.	BEGIN	*/
 	/********************************************************************************/
@@ -524,7 +538,7 @@ void ProcessOrientCommands( Vehicle_t *pVeh )
 #ifdef _JK2MP
 	float angDif;
 
-	if (pVeh->m_pPilot)
+	if (pVeh->m_pPilot && pVeh->m_pPilot->playerState)
 	{
 		riderPS = pVeh->m_pPilot->playerState;
 	}
@@ -555,7 +569,7 @@ void ProcessOrientCommands( Vehicle_t *pVeh )
 		}
 		pVeh->m_vOrientation[YAW] = AngleNormalize180(pVeh->m_vOrientation[YAW] - angDif*(pVeh->m_fTimeModifier*0.2f));
 
-		if (parentPS->electrifyTime > pm->cmd.serverTime)
+		if (pm && parentPS->electrifyTime > pm->cmd.serverTime)
 		{ //do some crazy stuff
 			pVeh->m_vOrientation[YAW] += (sin(pm->cmd.serverTime/1000.0f)*3.0f)*pVeh->m_fTimeModifier;
 		}

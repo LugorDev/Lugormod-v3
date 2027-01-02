@@ -1847,6 +1847,11 @@ void scaleEntity (gentity_t *scaleEnt, int scale); //Lugormod
 
 //Lugormod How the %/%&!" do they do this for real???
 void NPC_Spawn_Tjo(gentity_t *ent){
+	// Reject missing vehicle types before allocating an NPC or its temporary goal.
+	if (ent->alt_fire && (!ent->NPC_type || !ent->NPC_type[0])) {
+		G_Printf(S_COLOR_RED "Vehicle spawner #%d has no NPC_type. Spawn skipped.\n", ent->s.number);
+		return;
+	}
 	if (!ent->targetname) {
 		ent->nextthink = level.time + 1000;
 	}

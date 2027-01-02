@@ -230,6 +230,7 @@ vmCvar_t	g_dedicated;
 vmCvar_t	g_developer;
 vmCvar_t	g_speed;
 vmCvar_t	g_gravity;
+vmCvar_t lmd_jetAirDash;
 vmCvar_t	g_cheats;
 vmCvar_t	g_knockback;
 vmCvar_t	g_quadfactor;
@@ -398,6 +399,8 @@ vmCvar_t lmd_allowEmptyHostname;
 //vmCvar_t lmd_enableUnsafeCvars;
 
 vmCvar_t lmd_enableCorpseDrag;
+vmCvar_t lmd_rescue;
+#include "Lmd_Rescue.inc"
 
 vmCvar_t lmd_rewardcr_kill;
 
@@ -646,6 +649,9 @@ static cvarTable_t		gameCvarTable[] = {
 	},
 	*/
 
+	{ &lmd_rescue, "lmd_rescue", "0", CVAR_ARCHIVE, 0, qtrue, qfalse,
+		"Enable player rescue, dragging and revival in FFA and Team FFA.",
+	},
 	{ &lmd_enableCorpseDrag, "lmd_enableCorpseDrag", "0", CVAR_ARCHIVE, 0, qtrue, qfalse,
 		"Experimental.  Enable dragging corpses with the use key.",
 	},
@@ -859,6 +865,7 @@ static cvarTable_t		gameCvarTable[] = {
 	{ &g_developer, "developer", "0", 0, 0, qfalse },
 
 	{ &g_speed, "g_speed", "250", 0, 0, qfalse  },
+	{ &lmd_jetAirDash, "lmd_jetAirDash", "1", CVAR_ARCHIVE, 0, qfalse },
 	{ &g_gravity, "g_gravity", "800", 0, 0, qfalse  },
 	{ &g_knockback, "g_knockback", "1000", 0, 0, qtrue  },
 	{ &g_quadfactor, "g_quadfactor", "3", 0, 0, qtrue  },
@@ -1827,6 +1834,7 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	// set some level globals
 	memset( &level, 0, sizeof( level ) );
 	level.time = levelTime;
+	memset(rescues,0,sizeof(rescues));nextRescueScan=0;
 	level.startTime = levelTime;
 
 	level.snd_fry = G_SoundIndex("sound/player/fry.wav");	// FIXME standing in lava / slime
@@ -5671,7 +5679,7 @@ ContinueThink:
 				{
 					ent->client->jetPackDebRecharge = level.time;
 				}
-				else if (ent->client->jetPackToggleTime < level.time && ent->client->ps.jetpackFuel < 100)
+				else if (!ent->client->jetTrooper.active && ent->client->jetPackToggleTime < level.time && ent->client->ps.jetpackFuel < 100)
 				{ //recharge jetpack
 					if (ent->client->jetPackDebRecharge < level.time) {
 						//RoboPhred: take into account the time since last check
@@ -5742,6 +5750,7 @@ ContinueThink:
 				}
 			}
 
+			qboolean nativeTerminal=Lmd_TerminalFrame(ent);
 			if((!level.intermissiontime)&&!(ent->client->ps.pm_flags&PMF_FOLLOW) && ent->client->sess.sessionTeam != TEAM_SPECTATOR)
 			{
 				//if (ent->client->ps.isJediMaster) {
@@ -5762,7 +5771,7 @@ ContinueThink:
 					gentity_t *menu = &g_entities[ent->client->Lmd.lmdMenu.entityNum];
 					if (menu && menu->inuse)
 					{
-						if (ent->client->pers.cmd.serverTime > ent->client->Lmd.lmdMenu.lastServerTime)
+						if (!nativeTerminal && ent->client->pers.cmd.serverTime > ent->client->Lmd.lmdMenu.lastServerTime)
 						{
 							if (menu->classname && !Q_stricmp(menu->classname, "lmd_skillshop"))
 							{
@@ -5900,6 +5909,8 @@ ContinueThink:
 	for (i=0 ; i < level.maxclients ; i++, ent++ ) {
 		if ( ent->inuse ) {
 			ClientEndFrame( ent );
+            extern void Lmd_FlowFlush(gentity_t *p);
+            Lmd_FlowFlush(ent);
 		}
 	}
 #ifdef _G_FRAME_PERFANAL
@@ -5909,6 +5920,9 @@ ContinueThink:
 #ifdef _G_FRAME_PERFANAL
 	trap_PrecisionTimer_Start(&timer_GameChecks);
 #endif
+	Trade_Frame();
+	Ach_Frame();
+	RescueFrame();
 	Lmd_UpdateModelPrediction();
 	// see if it is time to do a tournement restart
 	CheckTournament();

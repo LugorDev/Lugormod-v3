@@ -1163,6 +1163,44 @@ void Cmd_Worthy_f (gentity_t *ent, int iArg){
 	listWorthy(ent);
 }
 
+static qboolean PanelAllowed(gentity_t *p, const char *name) {
+    cmdEntry_t *cmd = Commands_GetEntry(name);
+    return cmd && Auths_PlayerHasCommand(p,cmd) && Commands_PlayerCanUseCommand(p,cmd);
+}
+
+static void Cmd_LugormodPanel(gentity_t *p, int unused) {
+    if (!Lmd_HasPanel(p)) {
+        Disp(p,"Use /charlist, /skills, /inventory, /ach or /hiruns.");
+        return;
+    }
+    Account_t *acc=p->client->pers.Lmd.account;
+    int count=acc ? Account_GetNumCharacters(acc) : 0;
+    int mask=0;
+    const char *permissions[]={"mapents","measure","playerlist","listadmins","charselect","spawnstring","place","remap"};
+    for (int i=0;i<ARRAY_LEN(permissions);i++)
+        if (PanelAllowed(p,permissions[i])) mask|=1<<i;
+    char line[768];
+    if (mask&32) mask|=256|512|1024; // On-demand builder queries before selecting an entity.
+    Com_sprintf(line,sizeof(line),"lmdpanel show %d %d",mask,count);
+    for (int i=0;i<count && i<MAX_CHARS_PER_ACCOUNT;i++) {
+        Character_t *ch=Account_GetCharacter(acc,i);
+        Account_SetActiveCharacter(acc,ch);
+        char name[64], prof[48];
+        Q_strncpyz(name,Character_GetName(ch),sizeof(name));
+        Q_strncpyz(prof,Professions_GetName(Accounts_Prof_GetProfession(acc)),sizeof(prof));
+        for (char *c=name;*c;c++) if (*c=='"' || *c=='\\' || *c==';' || (unsigned char)*c<32) *c='_';
+        Q_strcat(line,sizeof(line),va(" %d %d %d \"%s\" \"%s\"",ch==p->client->pers.Lmd.character,
+            Accounts_Prof_GetLevel(acc),Accounts_GetCredits(acc),name,prof));
+    }
+    if (acc) Account_SetActiveCharacter(acc,p->client->pers.Lmd.character);
+    if (acc && p->client->pers.Lmd.character)
+        Q_strcat(line,sizeof(line),va(" %d %d %d %d %d %d %d %d %d",
+            Accounts_GetScore(acc), Accounts_GetTime(acc), Accounts_Stats_GetKills(acc),
+            Accounts_Stats_GetDeaths(acc), Accounts_Stats_GetDuelsWon(acc), Accounts_Stats_GetDuels(acc),
+            Accounts_Stats_GetHits(acc), Accounts_Stats_GetShots(acc), Accounts_Stats_GetStashes(acc)));
+    trap_SendServerCommand(p->s.number,line);
+}
+
 void Cmd_CharList_f(gentity_t *ent, int iArg) {
 	Account_t *acc = ent->client->pers.Lmd.account;
 	if (!acc) {
@@ -1325,6 +1363,12 @@ void Cmd_Inventory_f(gentity_t *ent, int iArg);
 void Cmd_Property_f(gentity_t *ent, int iArg);
 
 cmdEntry_t accountCommandEntries[] = {
+    {"ach","Achievements, stats, recent, track, untrack, player and top.",Cmd_Achievements,0,qfalse,0,1,0,0},
+    {"achievements","View achievements.",Cmd_Achievements,0,qfalse,0,1,0,0},
+    {"journal","View, start, pause or claim quests.",Cmd_Journal,0,qfalse,0,0,0,0},
+    {"trade","Exchange credits and transferable inventory items.",Cmd_Trade,0,qfalse,1,128,~(1 << GT_FFA),0},
+    {"lugormod","Open the LugormodJK dashboard.",Cmd_LugormodPanel,0,qfalse,0,0,0,0},
+    {"achadmin","Manage achievements for online players.",Cmd_Achievements,1,qtrue,1,1,0,0},
 	{"charcreate", "Create a new character on your account.", Cmd_CharCreate_f, 0, qfalse, 0, 0, 0, 0},
 	{"chardelete", "Delete a character from your account.", Cmd_CharDelete_f, 0, qfalse, 0, 0, 0, 0},
 	{"charlist", "List the characters on your account.", Cmd_CharList_f, 0, qfalse, 0, 0, 0, 0},

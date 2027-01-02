@@ -2189,6 +2189,99 @@ float Merc_SpeedFactor(gentity_t *ent);
 extern void Lmd_ModifyMaxsMinsSelect(gentity_t *ent, qboolean push);
 extern void Cmd_GrabOffsetDec_f(gentity_t* player);
 extern void Cmd_GrabOffsetInc_f(gentity_t* player);
+enum { JET_JUMP_MS = 8000, JET_DASH_MS = 5000, JET_EXHAUST_MS = 350,
+	JET_BURST_MS = 140, JET_CHARGE_MS = 2000, JET_TANK_MS = 3 * JET_CHARGE_MS };
+
+// Track the exact fuel deficit in milliseconds. Round only for the network HUD.
+static int JetTrooper_Fuel(gclient_t *cl) {
+	int deficit = max(0, cl->jetTrooper.fuelFullAt - level.time);
+	// Keep the HUD's 33% ready threshold aligned with the exact charge.
+	cl->ps.jetpackFuel = deficit ? (JET_TANK_MS - deficit) * 99 / JET_TANK_MS : 100;
+	return JET_TANK_MS - deficit;
+}
+
+static int JetTrooper_Seconds(int ready) {
+	return (max(0, ready - level.time) + 999) / 1000;
+}
+
+void JetTrooper_Update(gclient_t *cl) {
+	if (!cl->jetTrooper.active) return;
+	JetTrooper_Fuel(cl);
+	cl->ps.ammo[AMMO_ROCKETS] = level.time >= cl->jetTrooper.rocketReady;
+	cl->ps.stats[STAT_LMD_JET] = 0x5000 |
+		(JetTrooper_Seconds(cl->jetTrooper.jumpReady) << 8) |
+		(JetTrooper_Seconds(cl->jetTrooper.dashReady) << 4) |
+		JetTrooper_Seconds(cl->jetTrooper.rocketReady);
+}
+
+static qboolean JetTrooper_CanMove(gentity_t *ent, qboolean horizontal) {
+	gclient_t *cl = ent->client;
+	playerState_t *ps = &cl->ps;
+	if (!cl->jetTrooper.active || ent->health <= 0 || ps->pm_type != PM_NORMAL ||
+		ps->m_iVehicleNum || ps->forceHandExtend != HANDEXTEND_NONE ||
+		(ps->pm_flags & PMF_TIME_KNOCKBACK) || (cl->Lmd.lmd_restrict & 16) ||
+		cl->Lmd.lmdMenu.menuActive || Rescue_Busy(ent->s.number) || cl->hook) return qfalse;
+	return !horizontal || lmd_jetAirDash.integer || ps->groundEntityNum != ENTITYNUM_NONE;
+}
+
+static void JetTrooper_Impulse(playerState_t *ps, const usercmd_t *cmd, float speed, qboolean horizontal) {
+	vec3_t angles = {0}, forward, right, dir;
+	angles[YAW] = ps->viewangles[YAW];
+	AngleVectors(angles, forward, right, NULL);
+	VectorScale(forward, cmd->forwardmove, dir);
+	VectorMA(dir, cmd->rightmove, right, dir);
+	if (!VectorNormalize(dir) && horizontal) VectorCopy(forward, dir);
+	ps->velocity[0] = dir[0] * speed;
+	ps->velocity[1] = dir[1] * speed;
+	ps->eFlags |= EF_JETPACK_ACTIVE | EF_JETPACK_FLAMING;
+}
+
+void JetTrooper_Input(gentity_t *ent, usercmd_t *cmd) {
+	gclient_t *cl = ent->client;
+	playerState_t *ps = &cl->ps;
+	qboolean held = (cmd->buttons & BUTTON_ALT_ATTACK) != 0;
+	qboolean pressed = held && !cl->jetTrooper.altHeld;
+	cl->jetTrooper.altHeld = held;
+
+	// End the short impulse even in midair. Preserve vertical velocity and knockback.
+	if (cl->jetTrooper.burstUntil && level.time >= cl->jetTrooper.burstUntil) {
+		float speed = sqrtf(ps->velocity[0]*ps->velocity[0] + ps->velocity[1]*ps->velocity[1]);
+		float limit = max(320, ps->speed);
+		if (speed > limit && JetTrooper_CanMove(ent, qfalse)) {
+			ps->velocity[0] *= limit / speed;
+			ps->velocity[1] *= limit / speed;
+		}
+		cl->jetTrooper.burstUntil = 0;
+	}
+	if (ps->m_iVehicleNum || (ps->weapon != WP_BRYAR_PISTOL && ps->weapon != WP_ROCKET_LAUNCHER)) return;
+	cmd->buttons &= ~BUTTON_ALT_ATTACK;
+	if (!pressed || cl->jetTrooper.burstUntil || !JetTrooper_CanMove(ent, qtrue) ||
+		JetTrooper_Fuel(cl) < JET_CHARGE_MS) return;
+	cl->jetTrooper.fuelFullAt = max(level.time, cl->jetTrooper.fuelFullAt) + JET_CHARGE_MS;
+	cl->jetTrooper.burstUntil = level.time + JET_BURST_MS;
+	JetTrooper_Fuel(cl);
+	JetTrooper_Impulse(ps, cmd, 1000, qtrue);
+}
+
+void JetTrooper_Boost(gentity_t *ent, const usercmd_t *cmd, qboolean dash) {
+	gclient_t *cl = ent->client;
+	playerState_t *ps = &cl->ps;
+	int *ready = dash ? &cl->jetTrooper.dashReady : &cl->jetTrooper.jumpReady;
+	if (!JetTrooper_CanMove(ent, dash)) return;
+	if (*ready > level.time) {
+		trap_SendServerCommand(ent->s.number, va("cp \"%s: %ds\"", dash ? "Surge" : "Boost", JetTrooper_Seconds(*ready)));
+		return;
+	}
+	cl->jetTrooper.burstUntil = 0;
+	JetTrooper_Impulse(ps, cmd, dash ? 850 : 480, dash);
+	if (!dash) {
+		ps->velocity[2] = 480;
+		ps->groundEntityNum = ENTITYNUM_NONE;
+		ps->fd.forceJumpZStart = ps->origin[2];
+	}
+	*ready = level.time + (dash ? JET_DASH_MS : JET_JUMP_MS);
+}
+
 void ClientThink_real( gentity_t *ent ) {
 	gclient_t	*client;
 	pmove_t		pm;
@@ -2219,6 +2312,10 @@ void ClientThink_real( gentity_t *ent ) {
 	}
 
 	prof = PlayerAcc_Prof_GetProfession(ent);
+	if (client->jetTrooper.active && prof != PROF_JETTROOPER) {
+		memset(&client->jetTrooper, 0, sizeof(client->jetTrooper));
+		client->ps.stats[STAT_LMD_JET] = 0;
+	}
 
 	//RoboPhred
 	if(client->Lmd.customGravity.time > 0 && client->Lmd.customGravity.time < level.time){
@@ -2600,7 +2697,7 @@ void ClientThink_real( gentity_t *ent ) {
 		client->ps.eFlags &= ~EF_BODYPUSH;
 	}
 
-	if (client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK))
+	if (client->jetTrooper.active || (client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)))
 	{
 		client->ps.eFlags |= EF_JETPACK;
 	}
@@ -2659,6 +2756,14 @@ void ClientThink_real( gentity_t *ent ) {
 	else
 		client->ps.pm_type = PM_NORMAL;
 
+	// Render the stock exhaust briefly without enabling continuous jetpack physics.
+	if (client->jetTrooper.active && client->ps.pm_type == PM_NORMAL &&
+		(client->jetTrooper.burstUntil > level.time ||
+		 client->jetTrooper.jumpReady > level.time + JET_JUMP_MS - JET_EXHAUST_MS ||
+		 client->jetTrooper.dashReady > level.time + JET_DASH_MS - JET_EXHAUST_MS)) {
+		client->ps.eFlags |= EF_JETPACK_ACTIVE | EF_JETPACK_FLAMING;
+		killJetFlags = qfalse;
+	}
 	if (killJetFlags)
 	{
 		client->ps.eFlags &= ~EF_JETPACK_ACTIVE;
@@ -2718,7 +2823,7 @@ void ClientThink_real( gentity_t *ent ) {
 			}
 		}
 	}
-	else if (ent->client->ps.forceHandExtend == HANDEXTEND_DRAGGING)
+	else if (ent->client->ps.forceHandExtend == HANDEXTEND_DRAGGING && !Rescue_Busy(ent->s.number))
 	{
 		ent->client->ps.forceHandExtend = HANDEXTEND_WEAPONREADY;
 	}
@@ -2934,6 +3039,7 @@ void ClientThink_real( gentity_t *ent ) {
 			client->ps.speed *= bgSiegeClasses[client->siegeClass].speed;
 		}
 
+		if (Rescue_Busy(ent->s.number)) client->ps.speed *= 0.4f;
 		if (client->bodyGrabIndex != ENTITYNUM_NONE)
 		{ //can't go nearly as fast when dragging a body around
 			client->ps.speed *= 0.2f;
@@ -3210,6 +3316,7 @@ void ClientThink_real( gentity_t *ent ) {
 			if(ent->client->Lmd.duel.duelType & DT_BET)
 				PlayerAcc_SetCredits(ent, PlayerAcc_GetCredits(ent) + ent->client->Lmd.duel.duelBet * 2);
 			PlayerAcc_Stats_SetDuelsWon(ent, PlayerAcc_Stats_GetDuelsWon(ent) + 1);
+			Ach_Duel(ent,duelAgainst);
 
 			Com_Printf("info: %s won a duel against %s.\n",ent->client->pers.netname, duelAgainst->client->pers.netname);
 			if (ent->client->Lmd.duel.duelType == 0) {
@@ -3660,6 +3767,8 @@ void ClientThink_real( gentity_t *ent ) {
 		ucmd->buttons &= ~BUTTON_USE;
 	}
 
+	Rescue_Input(ent,ucmd);
+
 	//FIXME: need to do this before check to avoid walls and cliffs (or just cliffs?)
 	G_AddPushVecToUcmd( ent, ucmd );
 
@@ -3916,6 +4025,14 @@ void ClientThink_real( gentity_t *ent ) {
 			}
 #endif
 		}
+		if (client->jetTrooper.active) {
+			JetTrooper_Update(client);
+			JetTrooper_Input(ent, &pm.cmd);
+		}
+#ifdef LMD_GUNSLINGER_TEST
+		if (client->testRole == TEST_GUNSLINGER && client->ps.weapon == WP_BRYAR_PISTOL)
+			pm.cmd.buttons &= ~BUTTON_ALT_ATTACK;
+#endif
 		Pmove(&pm);
 
 		if (ent->client->solidHack)
@@ -4012,9 +4129,17 @@ void ClientThink_real( gentity_t *ent ) {
 				}
 				break;
 			case GENCMD_FORCE_HEAL:
+				if (client->jetTrooper.active) {
+					JetTrooper_Boost(ent, &pm.cmd, qfalse);
+					break;
+				}
 				ForceHeal(ent);
 				break;
 			case GENCMD_FORCE_SPEED:
+				if (client->jetTrooper.active) {
+					JetTrooper_Boost(ent, &pm.cmd, qtrue);
+					break;
+				}
 				ForceSpeed(ent, 0);
 				break;
 			case GENCMD_FORCE_THROW:
@@ -4637,6 +4762,8 @@ void ClientEndFrame( gentity_t *ent ) {
 	}
 
 	pers = &ent->client->pers;
+
+	JetTrooper_Update(ent->client);
 
 	// turn off any expired powerups
 	for ( i = 0 ; i < MAX_POWERUPS ; i++ ) {

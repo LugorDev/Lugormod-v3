@@ -396,8 +396,14 @@ void WP_InitForcePowers( gentity_t *ent )
 
 	ent->client->ps.fd.forceSide = 0;
 
+	#ifdef LMD_GUNSLINGER_TEST
+	if (ent->client->testRole) {
+		Gunslinger_Force(ent->client);
+		return;
+	}
+#endif
 	//RoboPhred: mercs dont get any powers
-	if(PlayerAcc_Prof_GetProfession(ent) == PROF_MERC)
+	if(PlayerAcc_Prof_GetProfession(ent) == PROF_MERC || prof == PROF_JETTROOPER)
 		return;
 
 	if ((g_gametype.integer == GT_SIEGE ||

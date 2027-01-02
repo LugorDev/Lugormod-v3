@@ -1,7 +1,9 @@
 // Exercises real account parsing/serialization and target logic through a mock
 // engine syscall boundary. No server data or external files are read or written.
 #include "../game/g_local.h"
+#include "../game/bg_vehicles.h"
 #include "../game/Lmd_Professions.h"
+#include "../game/Lmd_Professions_Public.h"
 #include "../game/Lmd_Accounts_Core.h"
 #include "../game/Lmd_Accounts_CustomSkills.h"
 #include "../game/Lmd_Accounts_Stats.h"
@@ -10,6 +12,12 @@
 #include "../game/Lmd_Commands_Core.h"
 #include "../game/Lmd_Commands_Auths.h"
 #include "../game/Lmd_HiRuns.h"
+#include "../game/Lmd_Inventory.h"
+void Accounts_Inventory_Register(void);
+void Auths_LoadDefaults(void);
+extern iObjectDef_t Item_Medpack;
+iObject_t *Inventory_LoadObject(iObjectDef_t *def,char *data);
+qboolean Inventory_Player_AquireItem(gentity_t *p,iObject_t *obj);
 #ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
@@ -56,15 +64,31 @@ static char saved[65536];
 static size_t savedLength;
 static int failOpen;
 static int checks;
-static const char *commandArgs[4];
+#include "../game/Lmd_EntityCore.h"
+void Cmd_Achievements(gentity_t *p,int admin);
+void Cmd_Spawnstring_f(gentity_t *ent,int arg);
+void Editor_Disconnect(int slot);
+static const char *terminalInfo="";
+static char panelLog[8192];
+static char timerStart[MAX_CLIENTS][128];
+static int timerCancels[MAX_CLIENTS];
+static const char *commandArgs[12];
 static char screens[MAX_CLIENTS][MAX_STRING_CHARS + 32];
+static char lastPrint[MAX_STRING_CHARS + 32];
 #define CHECK(condition) do { checks++; if (!(condition)) { \
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
+static qboolean rescueWall;
 static int QDECL mockEngine(int call, ...) {
     va_list args;
     va_start(args, call);
     switch (call) {
+    case G_TRACE: {
+        trace_t *tr=va_arg(args,trace_t *);
+        memset(tr,0,sizeof(*tr));
+        tr->fraction=rescueWall?0:1;
+        break;
+    }
     case G_LINKENTITY:
     case G_UNLINKENTITY: {
         gentity_t *ent = va_arg(args, gentity_t *);
@@ -75,16 +99,41 @@ static int QDECL mockEngine(int call, ...) {
     case G_ICARUS_FREEENT:
     case G_LOCATE_GAME_DATA:
         break;
+    case G_CVAR_REGISTER:
+    case G_FS_GETFILELIST:
+        break;
+    case G_ARGC: {
+        int count=1;
+        while (count<ARRAY_LEN(commandArgs) && commandArgs[count]) count++;
+        va_end(args);
+        return count;
+    }
     case G_ARGV: {
         int index = va_arg(args, int);
         char *out = va_arg(args, char *);
         int size = va_arg(args, int);
-        Q_strncpyz(out, index < 4 && commandArgs[index] ? commandArgs[index] : "", size);
+        Q_strncpyz(out, index >= 0 && index < ARRAY_LEN(commandArgs) && commandArgs[index] ? commandArgs[index] : "", size);
+        break;
+    }
+    case G_GET_USERINFO: {
+        int slot=va_arg(args,int);
+        char *info=va_arg(args,char*);
+        Q_strncpyz(info,terminalInfo,va_arg(args,int));
         break;
     }
     case G_SEND_SERVER_COMMAND: {
         int client = va_arg(args, int);
         const char *message = va_arg(args, const char *);
+        if (client>=0 && client<MAX_CLIENTS && !strcmp(message,"lmdpanel cancel"))
+            timerCancels[client]++;
+        if (client>=0 && client<MAX_CLIENTS && !strncmp(message,"lmdpanel start ",15))
+            Q_strncpyz(timerStart[client],message,sizeof(timerStart[client]));
+        if (!strncmp(message,"lmdpanel ",9) || !strncmp(message,"jof_dialogue ",13)) {
+            Q_strcat(panelLog,sizeof(panelLog),message);
+            Q_strcat(panelLog,sizeof(panelLog),"\n");
+        }
+        if (!strncmp(message, "print ", 6))
+            Q_strncpyz(lastPrint, message, sizeof(lastPrint));
         if (client >= 0 && client < MAX_CLIENTS && !strncmp(message, "cp ", 3))
             Q_strncpyz(screens[client], message, sizeof(screens[client]));
         break;
@@ -105,10 +154,23 @@ static int QDECL mockEngine(int call, ...) {
         const char *path = va_arg(args, const char *);
         fileHandle_t *handle = va_arg(args, fileHandle_t *);
         int mode = va_arg(args, int);
-        (void)path;
+        if (mode == FS_READ) {
+            if(strstr(path,"/builder/") || !strcmp(path,"prof_titles.txt")){*handle=0;va_end(args);return -1;}
+            CHECK(!strcmp(path, LMD_HIRUNS_FILE));
+            *handle = 2;
+            va_end(args);
+            return (int)savedLength;
+        }
         CHECK(mode == FS_WRITE);
         *handle = failOpen ? 0 : 1;
         if (!failOpen) savedLength = 0;
+        break;
+    }
+    case G_FS_READ: {
+        void *bytes = va_arg(args, void *);
+        int length = va_arg(args, int);
+        CHECK(va_arg(args, int) == 2);
+        memcpy(bytes, saved, min((size_t)length, savedLength));
         break;
     }
     case G_FS_WRITE: {
@@ -280,6 +342,59 @@ static void testModelPrediction(void) {
     CHECK(tiles[0].solid != SOLID_BMODEL && tiles[1].solid != SOLID_BMODEL);
 }
 
+void SP_misc_model_breakable(gentity_t *ent);
+
+static void testModelLessPrediction(void) {
+    gclient_t client = {0};
+    gentity_t *prop = &g_entities[MAX_CLIENTS];
+    gentity_t *box = prop + 1;
+    level.maxclients = 1;
+    level.num_entities = MAX_CLIENTS + 1;
+    g_entities[0].inuse = qtrue;
+    g_entities[0].client = &client;
+    for (int i = 0; i < 4; ++i) {
+        memset(prop, 0, sizeof(*prop));
+        prop->inuse = qtrue;
+        prop->s.number = MAX_CLIENTS;
+        prop->classname = "misc_model_breakable";
+        prop->spawnflags = i == 0 ? 0 : i == 1 ? 4097 : 1;
+        if (i == 2) prop->model = "";
+        VectorSet(prop->s.origin, 20, 32, 0);
+        VectorSet(prop->r.mins, -16, -24, -4);
+        VectorSet(prop->r.maxs, 16, 40, 60);
+        SP_misc_model_breakable(prop);
+        CHECK(prop->r.linked && !prop->s.modelindex);
+        if (i < 2) {
+            CHECK(!prop->Lmd.predictModel);
+            CHECK(prop->r.contents == (i ? CONTENTS_TRIGGER : 0));
+            continue;
+        }
+        CHECK(prop->Lmd.predictModel && prop->r.contents == CONTENTS_SOLID);
+        CHECK(!prop->Lmd.geometryCount);
+    }
+    // The mock linker does not pack solids. Simulate the engine's square.
+    const int packed = 16 | (4 << 8) | (92 << 16);
+    prop->s.solid = packed;
+    Lmd_UpdateModelPrediction();
+    CHECK(!prop->s.solid && prop->r.contents == CONTENTS_SOLID);
+    CHECK(prop->r.mins[1] == -24 && prop->r.maxs[1] == 40);
+    CHECK(level.num_entities == MAX_CLIENTS + 3);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(box[i].r.linked && !box[i].r.contents && box[i].Lmd.predictionHelper);
+        CHECK(box[i].r.currentOrigin[0] == 20 && box[i].r.currentOrigin[1] == 24 + 32*i);
+        CHECK((box[i].s.solid & 255) == 16);
+        CHECK(box[i].r.currentOrigin[2] - ((box[i].s.solid >> 8) & 255) == -4);
+        CHECK(box[i].r.currentOrigin[2] + (box[i].s.solid >> 16) - 32 == 60);
+    }
+    // An already representable square must not consume any helper snapshots.
+    prop->r.mins[1] = -16;
+    prop->r.maxs[1] = 16;
+    Lmd_UpdateModelPrediction();
+    CHECK(prop->s.solid == packed && !box[0].r.linked && !box[1].r.linked);
+    memset(g_entities, 0, sizeof(gentity_t) * level.num_entities);
+    level.num_entities = level.maxclients = 0;
+}
+
 static void testPredictionPool(void) {
     gclient_t client = {0};
     gentity_t *desk = &g_entities[MAX_CLIENTS];
@@ -332,13 +447,401 @@ static void testPredictionPool(void) {
     level.num_entities = level.maxclients = 0;
 }
 
+static int terminalHits[3];
+static void TestOutput(gentity_t *self,gentity_t *other,gentity_t *player){
+    terminalHits[self->s.number-44]++;
+}
+void lmd_terminal_use(gentity_t*,gentity_t*,gentity_t*);
+void lmd_terminal_interact(gentity_t*,gentity_t*);
+static void TestTerminal(gentity_t *p){
+    level.num_entities=47;
+    level.time+=2000;
+    p->health=100;
+    p->client->sess.sessionTeam=TEAM_FREE;
+    p->client->ps.groundEntityNum=ENTITYNUM_WORLD;
+    p->flags&=~FL_GODMODE;
+    gentity_t *t=&g_entities[43];
+    memset(t,0,sizeof(*t)*4);
+    t->s.number=43;t->inuse=qtrue;t->classname="lmd_terminal";
+    t->use=lmd_terminal_use;t->count=6;t->message="Welcome";
+    t->Lmd.customIndex=2;
+    for(int i=0;i<6;i++)t->GenericStrings[i]="Inspect";
+    char *names[]={"opened","six","global"};
+    t->GenericStrings[7]=names[0];t->target6=names[1];t->GenericStrings[8]=names[2];
+    for(int i=0;i<3;i++){
+        gentity_t *o=&g_entities[44+i];
+        o->classname="target_print";o->targetname=names[i];o->use=TestOutput;
+        o->s.number=44+i;o->inuse=qtrue;
+    }
+    panelLog[0]=0;
+    memset(commandArgs,0,sizeof(commandArgs));
+    lmd_terminal_use(t,p,p);
+    CHECK(!strstr(panelLog,"jof_dialogue") && terminalHits[0]==1);
+    commandArgs[1]="6";
+    lmd_terminal_interact(t,p);
+    CHECK(terminalHits[1]==1 && terminalHits[2]==1);
+    terminalInfo="\\lmdDlg\\1";
+    level.time+=2000;
+    lmd_terminal_use(t,p,p);
+    CHECK(strstr(panelLog,"jof_dialogue begin ") && terminalHits[0]==2);
+    char serial[24];
+    CHECK(sscanf(strstr(panelLog,"jof_dialogue begin "),"jof_dialogue begin %23s",serial)==1);
+    CHECK(strstr(panelLog," 5 496e7370656374") && strstr(panelLog,"jof_dialogue show "));
+    commandArgs[0]="dialogueresponse";commandArgs[1]="0";commandArgs[2]="5";
+    Lmd_TerminalResponse(p);
+    commandArgs[1]=serial;commandArgs[2]="6";Lmd_TerminalResponse(p);
+    CHECK(terminalHits[1]==1 && terminalHits[2]==1);
+    commandArgs[2]="5";Lmd_TerminalResponse(p);Lmd_TerminalResponse(p);
+    CHECK(terminalHits[1]==2 && terminalHits[2]==2);
+    t->spawnflags=4;
+    level.time+=2000;panelLog[0]=0;
+    lmd_terminal_use(t,p,p);
+    CHECK(Lmd_TerminalFrame(p) && (p->flags&FL_GODMODE));
+    CHECK(sscanf(panelLog,"jof_dialogue begin %23s",serial)==1);
+    commandArgs[2]="-1";Lmd_TerminalResponse(p);
+    CHECK(!p->client->Lmd.lmdMenu.entityNum && !(p->flags&FL_GODMODE) && terminalHits[2]==2);
+    level.time+=2000;
+    lmd_terminal_use(t,p,p);
+    CHECK(Lmd_TerminalFrame(p));
+    level.time+=90001;
+    CHECK(!Lmd_TerminalFrame(p) && !(p->flags&FL_GODMODE));
+}
+
+static void testRescue(void) {
+    extern vmCvar_t lmd_rescue;
+    static gclient_t cl[3];
+    gentity_t *med=&g_entities[0],*body=&g_entities[1],*other=&g_entities[2];
+    int oldGame=g_gametype.integer,oldMax=level.maxclients;
+    g_gametype.integer=GT_FFA;
+    level.maxclients=3;
+    level.time=1000;
+    for(int i=0;i<3;i++){
+        g_entities[i].client=&cl[i];
+        g_entities[i].inuse=qtrue;
+        g_entities[i].s.number=i;
+        g_entities[i].health=100;
+        cl[i].pers.connected=CON_CONNECTED;
+        cl[i].bodyGrabIndex=ENTITYNUM_NONE;
+    }
+    body->health=0;
+    VectorSet(cl[1].ps.origin,55,0,0);
+    usercmd_t cmd={0};
+    lmd_rescue.integer=1;
+    Rescue_Death(body,MOD_BLASTER);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0) && (cmd.buttons&BUTTON_USE));
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(body,&cmd);
+    CHECK(!cmd.buttons);
+    rescueWall=qtrue;
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    rescueWall=qfalse;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && !cmd.buttons);
+    cmd.buttons=BUTTON_USE;Rescue_Input(other,&cmd);
+    CHECK(!Rescue_Busy(2));
+    Rescue_Hurt(med);
+    CHECK(!Rescue_Busy(0));
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    level.time+=80;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    cmd.buttons=BUTTON_USE;cmd.forwardmove=-127;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && cl[0].ps.forceHandExtend==HANDEXTEND_DRAGGING);
+    cmd.forwardmove=0;cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && cl[0].ps.forceHandExtend==HANDEXTEND_NONE);
+    cmd.rightmove=127;cmd.buttons=BUTTON_USE|BUTTON_ATTACK;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0) && !(cmd.buttons&BUTTON_ATTACK));
+    CHECK(cl[0].ps.forceHandExtend==HANDEXTEND_DRAGGING);
+    cmd.rightmove=0;
+    Rescue_Clear(1);
+    CHECK(!Rescue_Busy(0));
+    g_gametype.integer=GT_TEAM;
+    cl[0].sess.sessionTeam=TEAM_BLUE;cl[1].sess.sessionTeam=TEAM_RED;
+    cl[0].ps.forceHandExtend=HANDEXTEND_NONE;
+    Rescue_Death(body,MOD_BLASTER);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    cl[0].sess.sessionTeam=TEAM_RED;
+    cmd.buttons=0;Rescue_Input(med,&cmd);
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(Rescue_Busy(0));
+    Rescue_Clear(0);
+    CHECK(!Rescue_Busy(0));
+    level.time+=21000;
+    cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
+    CHECK(!Rescue_Busy(0));
+    for(int i=0;i<3;i++)Rescue_Clear(i);
+    // Downed runners cannot finish, and a normal respawn/timeout cancels.
+    g_gametype.integer=GT_FFA;
+    HiRuns_TimerStart(body,"SoloRescue",1);
+    Rescue_Death(body,MOD_BLASTER);
+    HiRuns_PlayerDied(body);
+    CHECK(Rescue_Pending(1) && cl[1].Lmd.hiRuns.running);
+    level.time+=500;
+    HiRuns_TimerStop(body,"SoloRescue");
+    CHECK(cl[1].Lmd.hiRuns.running && !cl[1].Lmd.hiRuns.pendingStop);
+    Rescue_Clear(1);
+    CHECK(!cl[1].Lmd.hiRuns.runIndex);
+    HiRuns_TimerStart(body,"SoloRescue",1);
+    Rescue_Death(body,MOD_SUICIDE);
+    HiRuns_PlayerDied(body);
+    CHECK(!Rescue_Pending(1) && !cl[1].Lmd.hiRuns.running);
+
+    // A finish mark made before death cannot score while awaiting rescue.
+    HiRuns_TimerStart(med,"DuoRescue",2);
+    HiRuns_TimerStart(body,"DuoRescue",2);
+    level.time+=500;
+    HiRuns_TimerStop(body,"DuoRescue");
+    Rescue_Death(body,MOD_BLASTER);
+    HiRuns_PlayerDied(body);
+    HiRuns_TimerStop(med,"DuoRescue");
+    CHECK(cl[0].Lmd.hiRuns.pendingStop && cl[1].Lmd.hiRuns.pendingStop);
+    Rescue_Clear(1);
+    CHECK(!cl[0].Lmd.hiRuns.running && !cl[1].Lmd.hiRuns.running);
+    HiRuns_TimerStart(body,"DuoRescue",2);
+    Rescue_Death(body,MOD_BLASTER);
+    HiRuns_PlayerDied(body);
+    CHECK(!cl[1].Lmd.hiRuns.pendingStart);
+    Rescue_Clear(1);
+    memset(g_entities,0,sizeof(*g_entities)*3);
+    lmd_rescue.integer=0;g_gametype.integer=oldGame;level.time=0;level.maxclients=oldMax;
+}
+
+static int stationFired[MAX_CLIENTS];
+static void stationHit(gentity_t *self,gentity_t *other,gentity_t *activator) {
+    stationFired[activator->s.number]++;
+}
+static void testStationTargets(void) {
+    extern void target_modify_use(gentity_t *,gentity_t *,gentity_t *);
+    extern void target_kill_use(gentity_t *,gentity_t *,gentity_t *);
+    extern void lmd_flagplayer_use(gentity_t *,gentity_t *,gentity_t *);
+    static gentity_t action;
+    static gclient_t client;
+    gentity_t *runtime=&g_entities[MAX_CLIENTS];
+    level.num_entities=MAX_CLIENTS+1;
+    runtime->s.number=MAX_CLIENTS;
+    runtime->inuse=qtrue;
+    runtime->targetname="q_start";
+    action.inuse=qtrue;
+    action.target="q_start";
+    action.target2="lmyureset";
+    action.target3="1";
+    target_modify_use(&action,NULL,NULL);
+    CHECK(runtime->inuse && runtime->targetname && !runtime->Lmd.spawnData);
+    action.count=4;
+    lmd_flagplayer_use(&action,NULL,NULL);
+    target_kill_use(&action,NULL,NULL);
+    runtime->client=&client;
+    runtime->inuse=qfalse;
+    lmd_flagplayer_use(&action,NULL,runtime);
+    CHECK(!client.Lmd.playerFlags);
+    runtime->inuse=qtrue;
+    lmd_flagplayer_use(&action,NULL,runtime);
+    CHECK(client.Lmd.playerFlags==4);
+    memset(runtime,0,sizeof(*runtime));
+    level.num_entities=0;
+}
+
+static void testStationDelay(void) {
+    extern void Use_Target_Delay(gentity_t *,gentity_t *,gentity_t *);
+    static gclient_t clients[2];
+    static gentity_t delay;
+    int slots[]={0,MAX_CLIENTS-1};
+    level.time=100;
+    level.num_entities=MAX_CLIENTS+1;
+    gentity_t *dest=&g_entities[MAX_CLIENTS];
+    dest->inuse=qtrue;dest->targetname="q_conn_fire";dest->classname="target_relay";dest->use=stationHit;
+    delay.inuse=qtrue;delay.spawnflags=2;delay.wait=2;delay.target="q_conn_fire";
+    delay.classname="target_delay";
+    for(int i=0;i<2;i++){
+        gentity_t *p=&g_entities[slots[i]];
+        p->s.number=slots[i];p->inuse=qtrue;p->client=&clients[i];
+        p->client->pers.connected=CON_CONNECTED;
+        Use_Target_Delay(&delay,NULL,p);
+        level.time+=100;
+    }
+    CHECK(!delay.health && !delay.locationDamage[HL_MAX-1]);
+    CHECK(delay.nextthink==2100);
+    level.time=2100;delay.nextthink=0;delay.think(&delay);
+    CHECK(stationFired[0]==1 && !stationFired[MAX_CLIENTS-1] && delay.nextthink==2200);
+    level.time=2200;delay.nextthink=0;delay.think(&delay);
+    CHECK(stationFired[MAX_CLIENTS-1]==1 && !delay.nextthink);
+    Use_Target_Delay(&delay,NULL,NULL);
+    CHECK(!delay.nextthink);
+    for(int i=0;i<2;i++)Use_Target_Delay(&delay,NULL,&g_entities[slots[i]]);
+    clients[0].pers.connected=CON_DISCONNECTED;
+    clients[1].pers.enterTime=3000;
+    level.time=4200;delay.nextthink=0;delay.think(&delay);
+    CHECK(stationFired[0]==1 && stationFired[MAX_CLIENTS-1]==1);
+    memset(g_entities,0,sizeof(*g_entities)*(MAX_CLIENTS+1));
+    level.num_entities=level.time=0;
+}
+
+static void testVehicleState(void) {
+    extern void G_SetSpeederVehicleFunctions(vehicleInfo_t *);
+    extern void SetupGameGhoul2Model(gentity_t *, char *, char *);
+    extern void NPC_Spawn_Tjo(gentity_t *);
+    static vehicleInfo_t info;
+    static Vehicle_t vehicle;
+    static bgEntity_t parent, pilot;
+    static playerState_t state, rider;
+    static gentity_t orphan;
+    vec3_t angles={0,0,0};
+    G_SetSpeederVehicleFunctions(&info);
+    vehicle.m_pVehicleInfo=&info;
+    vehicle.m_vOrientation=angles;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    vehicle.m_pParentEntity=&parent;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    parent.playerState=&state;
+    vehicle.m_pPilot=&pilot;
+    vehicle.m_fTimeModifier=1;
+    info.speedMax=100;
+    info.turningSpeed=10;
+    state.speed=100;
+    state.viewangles[YAW]=30;
+    info.ProcessOrientCommands(&vehicle);
+    CHECK(angles[YAW]>0);
+    pilot.playerState=&rider;
+    rider.viewangles[YAW]=-30;
+    info.ProcessOrientCommands(&vehicle);
+    CHECK(angles[YAW]<1);
+    vehicle.m_vOrientation=NULL;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    vehicle.m_vOrientation=angles;
+    vehicle.m_pVehicleInfo=NULL;
+    info.ProcessMoveCommands(&vehicle);
+    info.ProcessOrientCommands(&vehicle);
+    orphan.s.number=MAX_CLIENTS;
+    orphan.ghoul2=&orphan;
+    SetupGameGhoul2Model(&orphan,"kyle",NULL);
+    CHECK(orphan.ghoul2==&orphan);
+    orphan.ghoul2=NULL;
+    orphan.alt_fire=qtrue;
+    NPC_Spawn_Tjo(&orphan);
+    CHECK(!orphan.NPC_type && !orphan.nextthink);
+    orphan.NPC_type="";
+    NPC_Spawn_Tjo(&orphan);
+    CHECK(!orphan.nextthink);
+}
+
+static void testJetTrooper(void) {
+    extern profession_t *Professions[];
+    extern int Weapon_FireRate(gentity_t *, weapon_t, qboolean);
+    extern qboolean Weapon_Fire(gentity_t *, weapon_t, qboolean);
+    static gclient_t cl;
+    gentity_t *p = &g_entities[0];
+    usercmd_t cmd = {0};
+    int savedAirDash = lmd_jetAirDash.integer;
+    p->client = &cl;
+    p->health = 100;
+    level.time = 100;
+    level.num_entities = MAX_CLIENTS;
+    CHECK(PROF_MERC == 4 && PROF_JETTROOPER == 5);
+    CHECK(Weapon_FireRate(p, WP_BRYAR_PISTOL, qfalse) == 800);
+    Professions[PROF_JETTROOPER]->spawn(p);
+    CHECK(cl.jetTrooper.active && cl.ps.ammo[AMMO_ROCKETS] == 1);
+    CHECK(Weapon_FireRate(p, WP_BRYAR_PISTOL, qfalse) == 250);
+    CHECK(Weapon_Fire(p, WP_BRYAR_PISTOL, qtrue) && level.num_entities == MAX_CLIENTS);
+    CHECK(Weapon_Fire(p, WP_ROCKET_LAUNCHER, qtrue) && level.num_entities == MAX_CLIENTS);
+    cl.ps.rocketLockIndex = 0;
+    CHECK(Weapon_Fire(p, WP_ROCKET_LAUNCHER, qfalse));
+    gentity_t *rocket = &g_entities[MAX_CLIENTS];
+    CHECK(rocket->inuse && !rocket->enemy && rocket->s.pos.trDelta[0] == 1200);
+    CHECK(rocket->damage == 100 && rocket->splashRadius == 160);
+    CHECK(cl.ps.ammo[AMMO_ROCKETS] == 0);
+    Add_Ammo(p, AMMO_ROCKETS, 5);
+    CHECK(cl.ps.ammo[AMMO_ROCKETS] == 0);
+    CHECK(Weapon_Fire(p, WP_BRYAR_PISTOL, qfalse));
+    CHECK(rocket[1].s.pos.trDelta[0] == 3400);
+    cmd.forwardmove = 127;
+    JetTrooper_Boost(p, &cmd, qfalse);
+    CHECK(cl.ps.velocity[2] == 480 && cl.ps.velocity[0] > 479);
+    lmd_jetAirDash.integer = 0;
+    cmd.forwardmove = 0;
+    cmd.rightmove = 127;
+    JetTrooper_Boost(p, &cmd, qtrue);
+    CHECK(!cl.jetTrooper.dashReady);
+    lmd_jetAirDash.integer = 1;
+    JetTrooper_Boost(p, &cmd, qtrue);
+    CHECK(cl.ps.velocity[1] < -849 && cl.ps.velocity[2] == 480);
+    JetTrooper_Update(&cl);
+    CHECK(cl.ps.stats[STAT_LMD_JET] == 0x5857);
+    level.time = 7099;
+    JetTrooper_Update(&cl);
+    CHECK(!cl.ps.ammo[AMMO_ROCKETS]);
+    level.time++;
+    JetTrooper_Update(&cl);
+    Add_Ammo(p, AMMO_ROCKETS, 5);
+    CHECK(cl.ps.ammo[AMMO_ROCKETS] == 1 && cl.ps.stats[STAT_LMD_JET] == 0x5100);
+    CHECK(cl.ps.jetpackFuel == 100);
+    cl.ps.weapon = WP_BRYAR_PISTOL;
+    cmd.rightmove = -127;
+    for (int i = 0; i < 3; i++) {
+        level.time = 8000 + i * 200;
+        cmd.buttons = BUTTON_ALT_ATTACK;
+        JetTrooper_Input(p, &cmd);
+        CHECK(!(cmd.buttons & BUTTON_ALT_ATTACK) && cl.ps.velocity[1] > 999);
+        CHECK(cl.jetTrooper.fuelFullAt == 8000 + (i+1)*2000);
+        level.time += 150;
+        cmd.buttons = BUTTON_ALT_ATTACK;
+        JetTrooper_Input(p, &cmd);
+        CHECK(cl.ps.velocity[1] <= 321 && cl.ps.velocity[2] == 480);
+        CHECK(cl.jetTrooper.fuelFullAt == 8000 + (i+1)*2000);
+        cmd.buttons = 0;
+        JetTrooper_Input(p, &cmd);
+    }
+    level.time = 9999;
+    cmd.buttons = BUTTON_ALT_ATTACK;
+    JetTrooper_Input(p, &cmd);
+    CHECK(!cl.jetTrooper.burstUntil && cl.jetTrooper.fuelFullAt == 14000 && cl.ps.jetpackFuel == 32);
+    JetTrooper_Input(p, &cmd);
+    level.time = 10000;
+    cmd.buttons = BUTTON_ALT_ATTACK;
+    JetTrooper_Input(p, &cmd);
+    CHECK(cl.jetTrooper.burstUntil && cl.ps.jetpackFuel == 0);
+    CHECK(cl.jetTrooper.jumpReady == 8100 && cl.jetTrooper.dashReady == 5100);
+    level.time = 16000;
+    JetTrooper_Update(&cl);
+    CHECK(cl.ps.jetpackFuel == 100);
+    cl.ps.weapon = WP_ROCKET_LAUNCHER;
+    for (int ammo = 0; ammo <= 1; ++ammo) {
+        level.time += 250;
+        cl.jetTrooper.rocketReady = level.time + (ammo ? 0 : 7000);
+        JetTrooper_Update(&cl);
+        cmd.buttons = 0;
+        JetTrooper_Input(p, &cmd);
+        cmd.buttons = BUTTON_ALT_ATTACK;
+        JetTrooper_Input(p, &cmd);
+        CHECK(cl.jetTrooper.burstUntil > level.time && !(cmd.buttons & BUTTON_ALT_ATTACK));
+        CHECK(cl.ps.ammo[AMMO_ROCKETS] == ammo && cl.ps.velocity[1] > 999);
+        CHECK((cl.ps.stats[STAT_LMD_JET] & 15) == (ammo ? 0 : 7));
+    }
+    lmd_jetAirDash.integer = savedAirDash;
+    memset(rocket, 0, 2 * sizeof(*rocket));
+    memset(p, 0, sizeof(*p));
+    level.time = level.num_entities = 0;
+}
+
 int main(void) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(reportException);
 #endif
     dllEntry(mockEngine);
+    testJetTrooper();
+    testVehicleState();
+    testStationDelay();
+    testStationTargets();
     testModelGeometry();
     testModelPrediction();
+    testModelLessPrediction();
     testPredictionPool();
 #ifdef LMD_NEW_FORCEPOWERS
     testForceCastSnapshots();
@@ -349,21 +852,51 @@ int main(void) {
     meleePlayer.stats[STAT_PROFESSION] = PROF_JEDI;
     meleePlayer.weapon = WP_MELEE;
     BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
-    CHECK(meleeState.eType == ET_PLAYER && meleeState.userInt3 == 1);
+    CHECK(meleeState.eType == ET_PLAYER && meleeState.userInt3 == 0);
+    meleePlayer.stats[STAT_WEAPONS] = (1 << WP_MELEE) | (1 << WP_SABER);
+    BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
+    CHECK(meleeState.userInt3 == 1);
     meleePlayer.weapon = WP_SABER;
     BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 100, qfalse);
     CHECK(meleeState.userInt3 == 0);
     meleePlayer.weapon = WP_MELEE;
     BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 200, qfalse);
     CHECK(meleeState.userInt3 == 1);
+    meleePlayer.stats[STAT_WEAPONS] &= ~(1 << WP_SABER);
+    BG_PlayerStateToEntityStateExtraPolate(&meleePlayer, &meleeState, 300, qfalse);
+    CHECK(meleeState.userInt3 == 0);
+    meleePlayer.stats[STAT_WEAPONS] |= (1 << WP_SABER);
     meleePlayer.stats[STAT_PROFESSION] = PROF_MERC;
     BG_PlayerStateToEntityState(&meleePlayer, &meleeState, qfalse);
     CHECK(meleeState.userInt3 == 0);
     level.time = 1000;
     lmd_accBaseDays.integer = 100000;
     lmd_accMaxDays.integer = 0;
+    extern void Accounts_Auths_Register(void);
+    Accounts_Auths_Register();
     Accounts_Prof_Register();
     Accounts_Stats_Register();
+    Accounts_Inventory_Register();
+    {
+        extern qboolean Accounts_Inventory_Parse(char *, char *, void *, void *);
+        extern void Lmd_Arrays_RemoveAllElements(void **);
+        iObjectList_t items = {0};
+        char first[] = "\"upcount\" {name,Token,property,questA,max,10,count,1}";
+        char second[] = "\"upcount\" {name,Token,property,questB,max,10,count,1}";
+        CHECK(Accounts_Inventory_Parse("inventory", first, &items, NULL));
+        CHECK(Accounts_Inventory_Parse("inventory", second, &items, NULL));
+        CHECK(items.count == 2);
+        CHECK(Accounts_Inventory_Parse("inventory", first, &items, NULL));
+        CHECK(items.count == 2);
+        char desc[128];
+        items.objects[0]->describe(items.objects[0], desc, sizeof(desc));
+        CHECK(strstr(desc, "^22^3 out of"));
+        for (unsigned int i = 0; i < items.count; ++i)
+            Inventory_DestroyObject(items.objects[i]);
+        Lmd_Arrays_RemoveAllElements((void **)&items.objects);
+    }
+    Ach_Register();
+    Ach_Init();
     Accounts_CustomSkills_Register();
 
     char legacy[] = "id: 101\nname: Legacy\npassword: example\ncredits: 12345\n"
@@ -378,7 +911,27 @@ int main(void) {
     CHECK(Accounts_Prof_GetLevel(acc) == 27);
     CHECK(Accounts_Stats_GetKills(acc) == 19);
     CHECK(!strcmp(Accounts_Custom_GetValue(acc, "test"), "unlocked"));
+    gclient_t achClient={0};
+    gentity_t *tester=&g_entities[0];
+    tester->client=&achClient;
+    tester->inuse=qtrue;
+    achClient.pers.connected=CON_CONNECTED;
+    achClient.pers.Lmd.account=acc;
+    achClient.pers.Lmd.character=Account_GetActiveCharacter(acc);
+    level.maxclients=1;
+    Ach_Frame();
+    Ach_Event(tester,"run");
+    Ach_Event(tester,"run");
+    tester->flags |= FL_GODMODE;
+    Ach_Event(tester,"run");
+    tester->flags &= ~FL_GODMODE;
     CHECK(Accounts_SaveChecked(acc));
+    CHECK(strstr(saved,"kill_2 19 0") && strstr(saved,"run_2 2 0"));
+    CHECK(strstr(saved,"sys_import 1") && strstr(saved,"kill_1 1 "));
+    CHECK(Accounts_GetCredits(acc)==12345);
+    Ach_Disconnect(0);
+    memset(tester,0,sizeof(*tester));
+    level.maxclients=0;
     CHECK(strstr(saved, "[character]\n") != NULL);
     char roundtrip[sizeof(saved)];
     strcpy(roundtrip, saved);
@@ -406,6 +959,7 @@ int main(void) {
     CHECK(Account_NewCharacter(copy, "Third") != NULL);
     CHECK(Account_NewCharacter(copy, "Fourth") == NULL);
     CHECK(Accounts_SaveChecked(copy));
+    CHECK(strstr(saved,"kill_2 19 0") && strstr(saved,"run_2 2 0"));
     CHECK(strstr(saved, "Second") && strstr(saved, "Third"));
     strcpy(roundtrip, saved);
     id = strstr(roundtrip, "102");
@@ -604,8 +1158,278 @@ int main(void) {
     HiRuns_TimerStart(&g_entities[0], "disconnect-regression", 1);
     CHECK(client.Lmd.hiRuns.running);
     HiRuns_ClientDisconnect(&g_entities[0]);
-    g_entities[0].client = NULL;
+    Q_strncpyz(client.pers.netname, "Runner", sizeof(client.pers.netname));
+    HiRuns_TimerStart(&g_entities[0], "course", 1);
+    HiRuns_TimerStop(&g_entities[0], "course");
+    CHECK(client.Lmd.hiRuns.running);
+    level.time += 12345;
+    HiRuns_TimerStop(&g_entities[0], "course");
+    CHECK(!client.Lmd.hiRuns.running);
+    CHECK(strstr(saved, "run: \"course\" 12345 \"Runner\""));
+    HiRuns_TimerStart(&g_entities[0], "course2", 1);
+    HiRuns_Show(&g_entities[0], "course");
+    CHECK(strstr(lastPrint, "0:12.345"));
+    HiRuns_Show(&g_entities[0], "cour");
+    CHECK(strstr(lastPrint, "course2"));
+    HiRuns_ClientDisconnect(&g_entities[0]);
+    Q_strncpyz(saved, "run: \"Team Trial\" 32100 \"A + B\"\nrun: \"Team Trial\" 10000 \"C + D\"\n", sizeof(saved));
+    savedLength = strlen(saved);
+    HiRuns_Load();
+    HiRuns_Show(&g_entities[0], "Team Trial");
+    CHECK(strstr(lastPrint, "0:10.000") && strstr(lastPrint, "0:32.100"));
+    CHECK(strstr(lastPrint, "C + D") && strstr(lastPrint, "A + B"));
+    CHECK(strstr(lastPrint, "C + D") < strstr(lastPrint, "A + B"));
+    // Journal pauses retain progress. Claiming twice never duplicates credits.
+    static gclient_t testClients[2];
+    Auths_LoadDefaults();
+    level.maxclients=2;
+    Account_SetActiveCharacter(copy,first);
+    for (int i=0;i<2;i++) {
+        gentity_t *p=&g_entities[i];
+        memset(p,0,sizeof(*p));
+        p->s.number=i;
+        p->health=100;
+        p->inuse=qtrue;
+        p->client=&testClients[i];
+        p->client->pers.connected=CON_CONNECTED;
+        Account_t *a=i?copy:acc;
+        p->client->pers.Lmd.account=a;
+        p->client->pers.Lmd.character=Account_GetActiveCharacter(a);
+        Accounts_SetCredits(a,1000);
+    }
+    gentity_t *a=&g_entities[0],*b=&g_entities[1];
+    commandArgs[1]="start"; commandArgs[2]="sprint";
+    Cmd_Journal(a,0);
+    Ach_Event(a,"run");
+    commandArgs[1]="pause"; Cmd_Journal(a,0);
+    Ach_Event(a,"run");
+    commandArgs[1]="claim"; Cmd_Journal(a,0);
+    CHECK(Accounts_GetCredits(acc)==1000);
+    commandArgs[1]="start"; Cmd_Journal(a,0);
+    Ach_Event(a,"run");
+    commandArgs[1]="claim"; Cmd_Journal(a,0); Cmd_Journal(a,0);
+    CHECK(Accounts_GetCredits(acc)==1100);
+    CHECK(Accounts_SaveChecked(acc) && strstr(saved,"sys_q_sprint"));
+    // Both sides must accept the same revision, even after a counteroffer.
+    commandArgs[1]="offer"; commandArgs[2]="1"; commandArgs[3]="200";
+    Cmd_Trade(a,0);
+    CHECK(strstr(lastPrint,"Trade #1"));
+    commandArgs[1]="accept"; commandArgs[2]="1"; commandArgs[3]=NULL;
+    Cmd_Trade(a,0);
+    commandArgs[1]="offer"; commandArgs[2]="0"; commandArgs[3]="30";
+    Cmd_Trade(b,0);
+    commandArgs[1]="accept"; commandArgs[2]="1"; commandArgs[3]=NULL;
+    Cmd_Trade(a,0);
+    commandArgs[2]="2"; Cmd_Trade(b,0);
+    CHECK(Accounts_GetCredits(acc)==1100);
+    Cmd_Trade(a,0); Cmd_Trade(a,0);
+    CHECK(Accounts_GetCredits(acc)==930 && Accounts_GetCredits(copy)==1170);
+    level.time+=2200;
+    char itemData[]="";
+    iObject_t *pack=Inventory_LoadObject(&Item_Medpack,itemData);
+    CHECK(Inventory_Player_AquireItem(a,pack));
+    commandArgs[1]="offer"; commandArgs[2]="1"; commandArgs[3]="0"; commandArgs[4]="0";
+    pack->fields.noGive=qtrue; Cmd_Trade(a,0);
+    CHECK(strstr(lastPrint,"non-transferable"));
+    pack->fields.noGive=qfalse;
+    commandArgs[5]=va("%d",pack->tradeSerial+1);
+    Cmd_Trade(a,0);
+    CHECK(strstr(lastPrint,"Item changed") && pack->holder==a);
+    commandArgs[5]=va("%d",pack->tradeSerial);
+    Cmd_Trade(a,0);
+    commandArgs[5]=NULL;
+    commandArgs[1]="accept"; commandArgs[2]="3"; commandArgs[3]=commandArgs[4]=NULL;
+    Cmd_Trade(b,0); Cmd_Trade(a,0);
+    CHECK(pack->holder==b && Inventory_Player_GetInventory(a)->count==0);
+    CHECK(Inventory_Player_GetInventory(b)->objects[0]==pack);
+    level.time+=2200;
+    commandArgs[1]="offer"; commandArgs[2]="1"; commandArgs[3]="100";
+    Cmd_Trade(a,0);
+    commandArgs[1]="accept"; commandArgs[2]="4"; commandArgs[3]=NULL;
+    Cmd_Trade(b,0);
+    Accounts_SetCredits(acc,30); Cmd_Trade(a,0);
+    CHECK(Accounts_GetCredits(acc)==30 && Accounts_GetCredits(copy)==1170);
+    // Real panel commands and server-owned entity snapshots, no map or disk.
+    memset(commandArgs,0,sizeof(commandArgs));
+    commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
+    Cmd_Achievements(a,0);
+    // Check delivery per recipient, including when slot zero joins last.
+    Cmd_Achievements(b,0);
+    for(int order=0;order<2;order++){
+        gentity_t *firstRunner=order?b:a,*secondRunner=order?a:b;
+        memset(timerStart,0,sizeof(timerStart));
+        HiRuns_TimerStart(firstRunner,"Duo",2);
+        CHECK(!*timerStart[0] && !*timerStart[1]);
+        level.time+=2000;
+        HiRuns_TimerStart(secondRunner,"Duo",2);
+        CHECK(*timerStart[0] && !strcmp(timerStart[0],timerStart[1]));
+        CHECK(!strcmp(timerStart[0],va("lmdpanel start %d 0",level.time)));
+        HiRuns_ClientDisconnect(firstRunner);
+        CHECK(!secondRunner->client->Lmd.hiRuns.running);
+    }
+    Ach_Disconnect(1);
+    memset(timerStart,0,sizeof(timerStart));
+    HiRuns_TimerStart(a,"Duo",2);
+    HiRuns_TimerStart(b,"Duo",2);
+    CHECK(*timerStart[0] && !*timerStart[1]);
+    level.time+=1500;
+    Cmd_Achievements(b,0);
+    CHECK(!strcmp(timerStart[0],timerStart[1]));
+    HiRuns_ClientDisconnect(b);
+    // Death never scores a run. A pending queue keeps its surviving members.
+    memset(timerCancels,0,sizeof(timerCancels));
+    HiRuns_TimerStart(a,"SoloDeath",1);
+    HiRuns_PlayerDied(b);
+    CHECK(a->client->Lmd.hiRuns.running);
+    HiRuns_PlayerDied(a);
+    HiRuns_PlayerDied(a);
+    CHECK(!a->client->Lmd.hiRuns.runIndex && timerCancels[0]==1 && !timerCancels[1]);
+    a->client->ps.pm_type=PM_DEAD;
+    HiRuns_TimerStart(a,"SoloDeath",1);
+    CHECK(!a->client->Lmd.hiRuns.runIndex);
+    a->client->ps.pm_type=PM_NORMAL;
+    HiRuns_TimerStart(a,"PendingDeath",3);
+    HiRuns_TimerStart(b,"PendingDeath",3);
+    HiRuns_PlayerDied(b);
+    CHECK(a->client->Lmd.hiRuns.pendingStart && !b->client->Lmd.hiRuns.runIndex);
+    HiRuns_PlayerDied(a);
+    for(int order=0;order<2;order++){
+        HiRuns_TimerStart(a,"CoopDeath",2);
+        HiRuns_TimerStart(b,"CoopDeath",2);
+        CHECK(a->client->Lmd.hiRuns.running && b->client->Lmd.hiRuns.running);
+        level.time+=500;
+        HiRuns_TimerStop(a,"CoopDeath");
+        CHECK(a->client->Lmd.hiRuns.pendingStop);
+        HiRuns_PlayerDied(order?a:b);
+        CHECK(!a->client->Lmd.hiRuns.runIndex && !b->client->Lmd.hiRuns.runIndex);
+        CHECK(!a->client->Lmd.hiRuns.pendingStop && !b->client->Lmd.hiRuns.running);
+    }
+    CHECK(timerCancels[0]==3 && timerCancels[1]==2);
+    HiRuns_Save();
+    CHECK(!strstr(saved,"CoopDeath") && !strstr(saved,"SoloDeath"));
+    level.num_entities=43;
+    char *data[]={
+        "classname,lmd_terminal,cmd,Enter,cmd2,Exit,target2,gate,targetname,menu,",
+        "classname,lmd_playercheck,targetname,gate,target,menu,",
+        "classname,target_print,message,Denied,"
+    };
+    for(int i=0;i<3;i++){
+        gentity_t *obj=&g_entities[40+i];
+        memset(obj,0,sizeof(*obj));
+        obj->s.number=40+i;
+        obj->inuse=qtrue;
+        obj->classname=i==0?"lmd_terminal":i==1?"lmd_playercheck":"target_print";
+        obj->targetname=i==0?"menu":i==1?"gate":NULL;
+        obj->Lmd.spawnData=ParseEntitySpawnstring(data[i]);
+        obj->count=2;
+        VectorSet(obj->r.currentOrigin,100+200*i,0,0);
+    }
+    VectorClear(a->r.currentOrigin);
+    commandArgs[1]="panel";commandArgs[2]="check";commandArgs[3]="0";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"Loop-"));
+    panelLog[0]=0;
+    // A server-only trigger is selectable without entering snapshots.
+    g_entities[42].classname="trigger_multiple";
+    VectorSet(g_entities[42].r.mins,-12,-30,-16);
+    VectorSet(g_entities[42].r.maxs,12,30,16);
+    commandArgs[2]="markers";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel markers 0 3") && strstr(panelLog,"42 trigger_multiple 1 488 -30 -16 512 30 16"));
+    CHECK(!strstr(panelLog,"lmdpanel entity "));
+    panelLog[0]=0;
+    level.time+=1000;
+    commandArgs[3]="1";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel markers 0 1 42 trigger_multiple"));
+    commandArgs[3]="0";
+    VectorClear(g_entities[42].r.mins);VectorClear(g_entities[42].r.maxs);
+    g_entities[42].classname="target_print";
+    panelLog[0]=0;
+    commandArgs[2]="near";commandArgs[4]="256";commandArgs[5]="0";commandArgs[6]="terminal";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel result 0 40 ") && strstr(panelLog,"lmdpanel results 0 1"));
+    panelLog[0]=0;
+    commandArgs[2]="select";commandArgs[3]="40";commandArgs[4]=commandArgs[5]=commandArgs[6]=NULL;
+    Cmd_Spawnstring_f(a,0);
+    char rev[24];
+    CHECK(strstr(panelLog,"lmdpanel entity 40 "));
+    CHECK(sscanf(strstr(panelLog,"lmdpanel entity 40 "),"lmdpanel entity 40 %23s",rev)==1);
+    commandArgs[2]="work";commandArgs[3]=rev;commandArgs[4]="flow";commandArgs[5]="0";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel flow 1 3 ") && strstr(panelLog,"target2 2 1") &&
+          strstr(panelLog,"lmdpanel node 2 42 3"));
+    commandArgs[4]="connect";commandArgs[5]="1";commandArgs[6]="0";commandArgs[7]="0";commandArgs[8]="1";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"already leads back"));
+    Lmd_Entities_setSpawnstringKey(g_entities[42].Lmd.spawnData,"targetname","rename");
+    commandArgs[4]="connect";commandArgs[5]="1";commandArgs[6]="1";commandArgs[7]="1";commandArgs[8]="2";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"#42 changed") && strstr(panelLog,"(empty) -> rename"));
+    char key[64];
+    CHECK(!Lmd_Entities_getSpawnstringKey(g_entities[41].Lmd.spawnData,"target2",key,sizeof(key)));
+    CHECK(Lmd_Entities_getSpawnstringKey(g_entities[42].Lmd.spawnData,"targetname",key,sizeof(key)) && !strcmp(key,"rename"));
+    Auths_AddAccAuthfile(acc,Auths_GetFile("1"));
+    // A chain spanning several graph windows must still reject a loop.
+    char relayNames[23][24];
+    level.num_entities=66;
+    for(int i=0;i<23;i++){
+        gentity_t *r=&g_entities[43+i];
+        memset(r,0,sizeof(*r));r->s.number=43+i;r->inuse=qtrue;r->classname="target_relay";
+        Com_sprintf(relayNames[i],24,"relay%d",i);
+        r->targetname=relayNames[i];
+        r->Lmd.spawnData=ParseEntitySpawnstring(va("classname,target_relay,targetname,relay%d,target,relay%d,",i,i+1));
+    }
+    Lmd_Entities_setSpawnstringKey(g_entities[41].Lmd.spawnData,"target2","relay0");
+    Lmd_Entities_setSpawnstringKey(g_entities[65].Lmd.spawnData,"target","menu");
+    Lmd_Entities_setSpawnstringKey(g_entities[65].Lmd.spawnData,"lmd_builder","789");
+    memset(commandArgs,0,sizeof(commandArgs));
+    commandArgs[0]="spawnstring";commandArgs[1]="panel";commandArgs[2]="work";commandArgs[3]=rev;
+    commandArgs[4]="flow";commandArgs[5]="0";commandArgs[6]="2";
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel window 2 2 3"));
+    commandArgs[4]="watch";commandArgs[5]="2";commandArgs[6]="live";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel watching 2"));
+    extern void Lmd_FlowFired(gentity_t*,gentity_t*,int);
+    extern void Lmd_FlowFlush(gentity_t*);
+    for(int i=43;i<65;i++)Lmd_FlowFired(&g_entities[i],&g_entities[i+1],0);
+    Lmd_FlowFired(&g_entities[65],NULL,4);
+    Lmd_FlowFlush(a);level.time+=150;Lmd_FlowFlush(a);
+    CHECK(strstr(panelLog,"lmdpanel events 2 0 43 44 0 ") && strstr(panelLog," 65 -1 4 "));
+    commandArgs[4]="flow";commandArgs[5]="43";commandArgs[6]="0";
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel node 1 43 "));
+    commandArgs[4]="connect";commandArgs[5]="3";commandArgs[6]="0";commandArgs[7]="0";commandArgs[8]="1";
+    Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"already leads back"));
+    commandArgs[2]="check";commandArgs[3]="0";commandArgs[4]=NULL;
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel results 0 26"));
+    level.time+=1000;
+    commandArgs[2]="near";commandArgs[4]="-1";commandArgs[5]="0";commandArgs[6]="relay";commandArgs[7]="789";commandArgs[8]=NULL;
+    panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"lmdpanel result 0 65 ") && strstr(panelLog,"@789") && strstr(panelLog,"results 0 1"));
+    commandArgs[7]="-1";panelLog[0]=0;Cmd_Spawnstring_f(a,0);
+    CHECK(strstr(panelLog,"results 0 22"));
+    extern void Lmd_EditorFields(SpawnData_t *,char *,int);
+    extern SpawnData_t *Lmd_WorkParse(char *);
+    char text[512],value[128];
+    Lmd_Entities_setSpawnstringKey(g_entities[65].Lmd.spawnData,"message","Welcome, friend");
+    Lmd_EditorFields(g_entities[65].Lmd.spawnData,text,sizeof(text));
+    SpawnData_t *encodedCopy=Lmd_WorkParse(text);
+    CHECK(Lmd_Entities_getSpawnstringKey(encodedCopy,"message",value,sizeof(value)) && !strcmp(value,"Welcome, friend"));
+    removeSpawnstring(encodedCopy);
+    for(int i=43;i<66;i++){
+        removeSpawnstring(g_entities[i].Lmd.spawnData);
+        memset(&g_entities[i],0,sizeof(gentity_t));
+    }
+    TestTerminal(a);
+    Editor_Disconnect(0);
+    for(int i=40;i<=42;i++) removeSpawnstring(g_entities[i].Lmd.spawnData);
+    g_entities[0].client=g_entities[1].client=NULL;
 
+    testRescue();
     printf("Passed %d checks.\n", checks);
     return 0;
 }

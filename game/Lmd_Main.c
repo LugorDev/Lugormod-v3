@@ -58,6 +58,8 @@ void Lmd_Startup(void) {
 		Accounts_Friends_Register();
 		Accounts_Property_Register();
 		Accounts_Stats_Register();
+		Ach_Register();
+		Ach_Init();
 		Accounts_Auths_Register();
 		Accounts_Inventory_Register();
 		Accounts_Prof_Register();

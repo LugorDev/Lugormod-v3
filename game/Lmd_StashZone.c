@@ -151,6 +151,7 @@ void lmd_stash_deposit(gentity_t *self, int creditsShift, char *extraMessage){
 	if(self->health > 0){
 		int cr = PlayerAcc_GetCredits(self->activator);
 		PlayerAcc_Stats_SetStashes(self->activator, PlayerAcc_Stats_GetStashes(self->activator) + 1);
+		Ach_Event(self->activator,"stash");
 		PlayerAcc_SetCredits(self->activator, cr + self->health);
 	}
 

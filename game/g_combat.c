@@ -5,6 +5,7 @@
 //#include "g_local.h"
 #include "b_local.h"
 #include "Lmd_SpecialSkills.h"
+#include "Lmd_HiRuns.h"
 #include "bg_saga.h"
 
 #include "Lmd_Accounts_Stats.h"
@@ -2235,6 +2236,9 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 		}
 	}
 
+	Rescue_Death(self,meansOfDeath);
+	HiRuns_PlayerDied(self);
+
 	//Lugormod remove hook entities
 	if (self->client->hook)
 		Merc_Unhook(self);
@@ -2250,6 +2254,7 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 			{
 				Accounts_SetCredits(attackerAcc, Accounts_GetCredits(attackerAcc) + bounty);
 				Accounts_SetBounty(acc, 0);
+				if (self->s.number<MAX_CLIENTS && !(self->r.svFlags & SVF_BOT)) Ach_Event(attacker,"bounty");
 				trap_SendServerCommand(-1, va("chat \"^7%s ^5has won a bounty of ^6%d ^5CR for killing ^7%s\"",
 									   Accounts_GetName(attackerAcc), bounty, Accounts_GetName(acc)));
 			}
@@ -2644,6 +2649,7 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
 	self->enemy = attacker;
 
 	self->client->ps.persistant[PERS_KILLED]++;
+	Ach_Kill(attacker,self,meansOfDeath);
 
 	if (self == attacker)
 	{
@@ -5657,6 +5663,7 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 		}
 		targ->client->damage_armor += asave;
 		targ->client->damage_blood += take;
+		if (take>0 || asave>0) Rescue_Hurt(targ);
 		targ->client->damage_knockback += knockback;
 
 		if ( dir ) {

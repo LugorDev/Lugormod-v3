@@ -1066,7 +1066,7 @@ void Cmd_HiRuns_f(gentity_t *ent, int iArg){
 		return;
 	}
 
-	trap_Argv(1, arg, sizeof(arg));
+	Q_strncpyz(arg, ConcatArgs(1), sizeof(arg));
 	if(Q_stricmp(arg, "list") == 0){
 		HiRuns_ListRuns(ent);
 		return;

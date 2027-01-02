@@ -32,6 +32,7 @@ gentity_t *IterateEnts(gentity_t *from) {
 		}
 		//Only do this if we transfer from normal to logical.
 		from = GetEnt(MAX_GENTITIES);
+		if(!from) return NULL;
 		if(from->inuse)
 			return from;
 	}

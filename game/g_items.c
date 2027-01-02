@@ -1360,6 +1360,7 @@ void ItemUse_Jetpack( gentity_t *ent )
 {
 	assert(ent && ent->client);
 
+	if (ent->client->jetTrooper.active) return;
 	//RoboPhred: Jedi never use jetpack.
 	if(ent->client->ps.trueJedi)
 		return;
@@ -2377,6 +2378,10 @@ int Pickup_Holdable( gentity_t *ent, gentity_t *other ) {
 
 //======================================================================
 void Add_Ammo (gentity_t *ent, int weapon, int count){
+	#ifdef LMD_GUNSLINGER_TEST
+	if (ent->client->testRole == TEST_GUNSLINGER && weapon == AMMO_THERMAL) return;
+#endif
+	if (weapon == AMMO_ROCKETS && ent->client->jetTrooper.active) return;
 	int maxammo = MaxAmmo(ent, weapon);
 	//RoboPhred: want to give the max ammo, but do not want to overflow
 	if(count == Q3_INFINITE){
@@ -2393,6 +2398,7 @@ void Add_Ammo (gentity_t *ent, int weapon, int count){
 }
 
 int Pickup_Ammo (gentity_t *ent, gentity_t *other){
+	if (other->client->jetTrooper.active && ent->item->giTag == AMMO_ROCKETS) return 0;
 	int		quantity;
 
 	if(ent->count){
@@ -2442,6 +2448,10 @@ int Pickup_Ammo (gentity_t *ent, gentity_t *other){
 
 
 int Pickup_Weapon (gentity_t *ent, gentity_t *other) {
+	#ifdef LMD_GUNSLINGER_TEST
+	if (other->client->testRole) return 0;
+#endif
+	if (other->client->jetTrooper.active && ent->item->giTag == WP_ROCKET_LAUNCHER) return 0;
 	int		quantity;
 
 	if ( ent->count < 0 ) {

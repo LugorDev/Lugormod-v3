@@ -477,6 +477,15 @@ struct gclient_s {
 
 	int			lastGenCmd;
 	int			lastGenCmdTime;
+	struct {
+		qboolean active;
+		int jumpReady, dashReady, rocketReady;
+		int fuelFullAt, burstUntil;
+		qboolean altHeld;
+	} jetTrooper;
+#ifdef LMD_GUNSLINGER_TEST
+	enum { TEST_OFF, TEST_GUNSLINGER, TEST_FORCE, TEST_MERC } testRole;
+#endif
 	//Lugormod
 	int			bdHealth;
 	int			bdArmor;

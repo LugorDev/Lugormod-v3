@@ -29,6 +29,7 @@ typedef struct iObectFields_s{
 }iObjectFields_t;
 
  struct iObject_s{
+	int tradeSerial; // Session-local identity for offers drafted from the inventory UI.
 	iObjectDef_t *def;
 	gentity_t *holder; //If dropped, then drop ent.
 	iObjectFields_t fields;

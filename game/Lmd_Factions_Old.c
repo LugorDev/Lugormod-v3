@@ -103,6 +103,7 @@ typedef struct Factions_s{
 BG_field_t FactionFields[] = {
 	{"tag", FACTOFS(tag), F_QSTRING},
 	{"property", FACTOFS(Property), F_QSTRING},
+	{NULL,0,F_IGNORE},
 };
 
 struct FactionList_s{
@@ -319,7 +320,7 @@ factionMessage_t* Factions_GetAnnouncement(Faction_t *faction, char *name){
 
 qboolean Factions_AddAnouncement(Faction_t *faction, unsigned int timeoutDay, char *title, char *message){
 	unsigned int i;
-	if((timeoutDay > 0 && timeoutDay - Time_Days(Time_Now()) <= 0) || Factions_GetAnnouncement(faction, title)){
+	if((timeoutDay > 0 && timeoutDay <= Time_Days(Time_Now())) || Factions_GetAnnouncement(faction, title)){
 		return qfalse;
 	}
 	i = Lmd_Arrays_AddArrayElement((void **)&faction->Announcements.Message, sizeof(factionMessage_t),
@@ -343,7 +344,7 @@ qboolean Factions_RemoveAnnouncement(Faction_t *faction, factionMessage_t *annou
 }
 
 qboolean Factions_AnnouncementIsOutdated(factionMessage_t *message){
-	if(message->timeoutDay > 0 && message->timeoutDay - Time_Days(Time_Now()) <= 0)
+	if(message->timeoutDay > 0 && message->timeoutDay <= Time_Days(Time_Now()))
 		return qtrue;
 	return qfalse;
 }
@@ -391,7 +392,7 @@ qboolean Factions_ParseKey(byte *object, qboolean pre, char *key, char *value){
 		*/
 		if(Q_stricmp(key, "player") == 0){
 			unsigned int id = 0;
-			char rankName[MAX_NAMELEN + 1];
+			char rankName[MAX_NAMELEN + 1] = "";
 			//>= 1, in case we dont have a rank
 			if(sscanf((const char *)value, "%u \"%"MAX_NAMELEN_TEXT"[^\"]\"", &id, rankName) >= 1 && Accounts_GetById(id)){
 				Factions_AddPlayer(faction, rankName, id);
@@ -405,6 +406,8 @@ qboolean Factions_ParseKey(byte *object, qboolean pre, char *key, char *value){
 				if(sscanf((const char *)value, "\"%"MAX_NAMELEN_TEXT"[^\"]\" \"%"MAX_RANKTAGLEN_TEXT"[^\"]\" %u %u",
 					name, rankTag, &rankLevel, &auths) == 4){
 					Factions_AddRank(faction, name, rankTag, rankLevel, auths);
+				} else if (sscanf(value,"\"%20[^\"]\" \"\" %u %u",name,&rankLevel,&auths)==3) {
+					Factions_AddRank(faction,name,"",rankLevel,auths);
 				}
 			}
 			return qtrue; //even if we have too many ranks, this was still intended for us
@@ -415,7 +418,7 @@ qboolean Factions_ParseKey(byte *object, qboolean pre, char *key, char *value){
 				char message[MAX_STRING_CHARS];
 				char title[MAX_NAMELEN + 1];
 				if(sscanf((const char *)value, "\"%"MAX_NAMELEN_TEXT"[^\"]\" %u \"%1023[^\"]\"", title, &timeoutDay, message) == 3){
-					Factions_AddAnouncement(faction, timeoutDay, title, message);
+					Factions_AddAnouncement(faction, timeoutDay>1000000 ? Time_Days(timeoutDay) : timeoutDay, title, message);
 				}
 			}
 			return qtrue;
@@ -606,6 +609,38 @@ void Factions_ListAnnouncements(gentity_t *ent, Faction_t *faction){
 }
 
 char *ConcatArgs(int start);
+typedef struct {
+    int recipient,sender,expires;
+    char name[64];
+} factionInvite_t;
+static factionInvite_t invitations[MAX_CLIENTS];
+
+static void FactionInvite(gentity_t *ent,Faction_t *faction,int offset) {
+    char user[64],message[160];
+    trap_Argv(4+offset,user,sizeof(user));
+    trap_Argv(5+offset,message,sizeof(message));
+    Account_t *a=Accounts_GetByUsername(user);
+    if (!a || strlen(faction->name)>=64 || Factions_GetPlayerEntry(faction,Accounts_GetId(a))) {
+        Disp(ent,"Invalid account or already a member."); return;
+    }
+    for (int i=0;i<level.maxclients;i++) {
+        gentity_t *target=&g_entities[i];
+        if (!target->inuse || !target->client || target->client->pers.connected!=CON_CONNECTED ||
+            target->client->pers.Lmd.account!=a) continue;
+        factionInvite_t *v=&invitations[i];
+        if (v->expires>level.time && v->recipient==Accounts_GetId(a)) {
+            Disp(ent,"This player has a pending invitation."); return;
+        }
+        v->recipient=Accounts_GetId(a);
+        v->sender=offset?0:PlayerAcc_GetId(ent);
+        v->expires=level.time+120000;
+        Q_strncpyz(v->name,faction->name,sizeof(v->name));
+        Disp(target,"Invitation to %s. %s  /factions %s accept or decline within two minutes.",v->name,message,v->name);
+        Disp(ent,"Invitation sent."); return;
+    }
+    Disp(ent,"Recruitment requires an online player.");
+}
+
 void Cmd_Factions_f(gentity_t *ent, int iArg){
 	int argc = trap_Argc();
 	char arg[MAX_STRING_CHARS];
@@ -709,6 +744,24 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 	}
 	trap_Argv(1 + (iArg == 1), arg, sizeof(arg));
 	faction = Factions_GetFaction(arg);
+    if (!iArg && faction && argc==3) {
+        char action[24];
+        trap_Argv(2,action,sizeof(action));
+        if (!Q_stricmp(action,"accept") || !Q_stricmp(action,"decline")) {
+            factionInvite_t *v=&invitations[ent->s.number];
+            if (v->recipient!=PlayerAcc_GetId(ent) || level.time>=v->expires || Q_stricmp(faction->name,v->name)) {
+                Disp(ent,"No current invitation from this faction."); return;
+            }
+            v->expires=0;
+            if (!Q_stricmp(action,"decline")) { Disp(ent,"Invitation declined."); return; }
+            factionPlayer_t *sender=Factions_GetPlayerEntry(faction,v->sender);
+            if ((v->sender && (!sender || !Factions_PlayerHasAuth(faction,sender,FACTAUTH_RECRUIT))) ||
+                Factions_GetPlayerEntry(faction,v->recipient)) { Disp(ent,"Invitation unavailable."); return; }
+            Factions_AddPlayer(faction,"",v->recipient);
+            Disp(ent,"Joined %s.",faction->name);
+            return;
+        }
+    }
 	if(!faction || (!iArg && !(player = Factions_GetPlayerEntry(faction, ent->client->sess.Lmd.id)))){
 		Disp(ent, "^3Unknown faction.");
 		return;
@@ -747,7 +800,7 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 		}
 		Disp(ent, "^2Tag changed.");
 	}
-	else if(Q_stricmp(arg, "setproperty") == 0){
+	else if(iArg && Q_stricmp(arg, "setproperty") == 0){
 		if(argc < 5){
 			Disp(ent, "^3Usage: factionadmin edit <faction name> setproperty <property name>\n"
 				"^3This command sets the faction property.  Players in this faction will be able to use property terminals by this name.");
@@ -757,7 +810,7 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 		Factions_SetFactionProperty(faction, arg);
 		Disp(ent, "^3New property set.");
 	}
-	else if(Q_stricmp(arg, "addplayer") == 0){
+	else if(iArg && Q_stricmp(arg, "addplayer") == 0){
 		Account_t *acc;
 		if(argc < 5){
 			Disp(ent, "^3Usage: factionadmin edit <faction name> addplayer <player name>\n"
@@ -783,11 +836,18 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 	else if(Q_stricmp(arg, "info") == 0){
 		//int leaderIndex = getAccountIndexById(faction->Leader);
 		Disp(ent,		va("^3Name:   ^7%s\n"
-						   "^3Tag:    ^7%s", faction->name, faction->tag));
+						   "^3Tag:    ^7%s", faction->name, faction->tag ? faction->tag : ""));
 		//if(leaderIndex > 0)
 		//	Disp(ent,	va("^3Leader: ^7%s", Accounts_GetName(leaderIndex)));
 		//Disp(ent,		va("^3Number of members: ^2%i", faction->Players.count + (leaderIndex > 0)));
 		Disp(ent,		va("^3Number of members: ^2%i", faction->Players.count));
+		if (!iArg && player) {
+			factionRank_t *rank = Factions_GetRank(faction, player->rankName);
+			char rights[128];
+			Factions_RankString(rank ? rank->auths : 0, rights, sizeof(rights));
+			Disp(ent, va("^3Your rank: ^7%s", rank ? player->rankName : "Unranked"));
+			Disp(ent, va("^3Permissions: ^7%s", *rights ? rights : "Member only"));
+		}
 		//if(faction->Property)
 		//	Disp(ent,	va("^3Property: ^4%s", faction->Property));
 	}
@@ -813,7 +873,7 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 					iArg?"factionadmin edit":"factions"));
 				return;
 			}
-			Disp(ent, "^6Not programmed in yet...");
+			FactionInvite(ent,faction,iArg==1);
 		}
 		else if(Q_stricmp(arg, "promote") == 0 && !iArg && Factions_PlayerHasAuth(faction, player, FACTAUTH_PROMOTE)){
 			Account_t *acc;
@@ -860,7 +920,7 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 			Account_t *acc;
 			factionPlayer_t *otherPlayer;
 			factionRank_t *myRank, *otherRank;
-			if(argc < 6 + (iArg == 1)){
+			if(argc < 5 + (iArg == 1)){
 				Disp(ent, va("^3Usage: /%s <faction name> members kick <member username>%s",
 					iArg?"factionadmin edit":"factions", iArg?"":"\n^3You cannot kick a member with a greater rank than your own."));
 				return;
@@ -1094,7 +1154,7 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 			}
 			Disp(ent, va("^3Announcement: ^2%s\n"
 					  "^3====================================================================", msg->title));
-			Disp(ent, msg->text);
+			Disp(ent, "%s",msg->text);
 			Disp(ent, "^3====================================================================");
 			return;
 		}
@@ -1120,7 +1180,7 @@ void Cmd_Factions_f(gentity_t *ent, int iArg){
 			if(days < 0)
 				days = 0;
 			trap_Argv(4 + (iArg == 1), arg, sizeof(arg));
-			if(!Factions_AddAnouncement(faction, Time_Now() + Time_DaysToTime(days), arg, ConcatArgs(6 + (iArg == 1)))){
+			if(!Factions_AddAnouncement(faction, days ? Time_Days(Time_Now()) + days : 0, arg, ConcatArgs(6 + (iArg == 1)))){
 				Disp(ent, "^3There is already an announcement by that name.");
 				return;
 			}

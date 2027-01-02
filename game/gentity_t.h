@@ -385,4 +385,6 @@ struct gentity_s {
 	}Lmd;
 	//RoboPhred
 	qboolean isAutoTargeted; //we were given a targetname automatically
+	// target_delay spawnflag 2. A reconnect must not inherit a pending use.
+	struct { int due, enterTime; } playerDelay[MAX_CLIENTS];
 };

@@ -2132,6 +2132,10 @@ void SetupGameGhoul2Model(gentity_t *ent, char *modelname, char *skinName)
 	char		GLAName[MAX_QPATH];
 	vec3_t	tempVec = {0,0,0};
 
+	// Model setup needs client state throughout. Keep any existing instance intact.
+	if (!ent || !ent->client || !modelname)
+		return;
+
 	// First things first.  If this is a ghoul2 model, then let's make sure we demolish this first.
 	if (ent->ghoul2 && trap_G2_HaveWeGhoul2Models(ent->ghoul2))
 	{
@@ -4253,6 +4257,10 @@ void ClientSpawn_PowerDuel(gentity_t *ent) {
 
 extern vmCvar_t g_startingWeapons;
 extern vmCvar_t g_startingAmmo;
+#ifdef LMD_GUNSLINGER_TEST
+#include "../tests/gunslinger.inc"
+#endif
+
 void ClientSpawn_GameModes(gentity_t *ent) {
 	int i, m;
 	gclient_t *client = ent->client;
@@ -4381,7 +4389,16 @@ void ClientSpawn_JediVsMerc(gentity_t *ent, int wDisable) {
 	}
 }
 
+static void ClientSpawnAt(gentity_t *ent,const float *rescuePos);
 void ClientSpawn(gentity_t *ent) {
+	ClientSpawnAt(ent,NULL);
+}
+void ClientRevive(gentity_t *ent,vec3_t pos) {
+	trap_SendServerCommand(-1,va("rcg %i",ent->s.number));
+	ClientSpawnAt(ent,pos);
+}
+static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
+	unsigned int missionFlags=ent->client->Lmd.playerFlags;
 	int					index;
 	vec3_t				spawn_origin, spawn_angles;
 	gclient_t			*client;
@@ -4397,6 +4414,7 @@ void ClientSpawn(gentity_t *ent) {
 	client = ent->client;
 	if (index >= 0 && index < MAX_CLIENTS) {
 		ent->s.number = index;
+		Rescue_Clear(index);
 		SSkills_Reset(ent, qfalse);
 	}
 
@@ -4512,7 +4530,12 @@ void ClientSpawn(gentity_t *ent) {
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
 
+	lmdHiRunClient_t savedRun = client->Lmd.hiRuns;
 	ClientSpawn_ResetClient(ent, index);
+	if(rescuePos){
+		client->Lmd.playerFlags=missionFlags;
+		if(savedRun.running)client->Lmd.hiRuns=savedRun;
+	}
 
 	//Ravensoft had this before resetting, but meh.
 	ClientSpawn_SetupSkin(client, userinfo);
@@ -4582,6 +4605,9 @@ void ClientSpawn(gentity_t *ent) {
 			client->ps.weapon = WP_MELEE;
 
 		ClientSpawn_GameModes(ent);
+#ifdef LMD_GUNSLINGER_TEST
+		Gunslinger_Loadout(ent);
+#endif
 
 		if (client->ps.weapon == WP_SABER && g_gametype.integer != GT_FFA)
 			G_SetAnim(ent, SETANIM_BOTH, BOTH_STAND1TO2, SETANIM_FLAG_OVERRIDE|SETANIM_FLAG_HOLD|SETANIM_FLAG_HOLDLESS, 0);
@@ -4593,8 +4619,10 @@ void ClientSpawn(gentity_t *ent) {
 		client->ps.weaponstate = WEAPON_RAISING;
 		client->ps.weaponTime = client->ps.torsoTimer;
 
-		G_KillBox( ent );
-		trap_LinkEntity (ent);
+		if(!rescuePos){
+			G_KillBox( ent );
+			trap_LinkEntity (ent);
+		}
 	}
 
 	//RoboPhred: Always do this, might need to set profession specific stuff.
@@ -4628,7 +4656,13 @@ void ClientSpawn(gentity_t *ent) {
 	if ( level.intermissiontime )
 		MoveClientToIntermission( ent );
 	else {
-		spawnPoint = ClientSpawn_GetSpawnpoint(ent, spawn_origin, spawn_angles);
+		if(rescuePos){
+			spawnPoint=NULL;
+			VectorCopy(rescuePos,spawn_origin);
+			VectorSet(spawn_angles,0,ent->s.angles[YAW],0);
+			ent->health=client->ps.stats[STAT_HEALTH]=min(30,client->ps.stats[STAT_MAX_HEALTH]);
+			client->ps.stats[STAT_ARMOR]=0;
+		}else spawnPoint = ClientSpawn_GetSpawnpoint(ent, spawn_origin, spawn_angles);
 
 		G_SetOrigin( ent, spawn_origin );
 		VectorCopy( spawn_origin, client->ps.origin );
@@ -4663,7 +4697,7 @@ void ClientSpawn(gentity_t *ent) {
 		trap_LinkEntity( ent );
 	}
 
-	if (g_spawnInvulnerability.integer)
+	if (!rescuePos && g_spawnInvulnerability.integer)
 	{
 		ent->client->ps.eFlags |= EF_INVULNERABLE;
 		ent->client->invulnerableTimer = level.time + g_spawnInvulnerability.integer;
@@ -4672,6 +4706,9 @@ void ClientSpawn(gentity_t *ent) {
 	//Lugormod
 	if ( g_gametype.integer == GT_FFA )
 		ent->client->ps.saberHolstered = 2;
+#ifdef LMD_GUNSLINGER_TEST
+	if (client->testRole == TEST_FORCE) client->ps.saberHolstered = 0;
+#endif
 
 	// run the presend to set anything else
 	if (g_gametype.integer == GT_FFA) SSkills_Spawn(ent);
@@ -4733,6 +4770,11 @@ void ClientDisconnect( int clientNum ) {
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
 	HiRuns_ClientDisconnect(ent);
+	Rescue_Clear(clientNum);
+	extern void Editor_Disconnect(int slot);
+	Editor_Disconnect(clientNum);
+	Trade_Disconnect(clientNum);
+	Ach_Disconnect(clientNum);
 	SSkills_Reset(ent, qtrue);
 
 	//Lugormod remove buddies and ignores

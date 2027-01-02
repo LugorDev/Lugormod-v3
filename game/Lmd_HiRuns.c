@@ -259,7 +259,8 @@ static void HiRuns_AbortRun(LmdHiRun_t *run, const char *reason) {
 			continue;
 		}
 		if (reason && reason[0]) {
-			Disp(ent, reason);
+			Disp(ent, "%s",reason);
+			if (Lmd_HasPanel(ent)) trap_SendServerCommand(clientNum,"lmdpanel cancel");
 		}
 		HiRuns_ClearClientState(ent->client);
 	}
@@ -358,7 +359,7 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 		if (index > 0 && index <= (int)HiRunsState.count) {
 			runIndex = index - 1;
 		}
-	} else {
+	} else if ((runIndex = HiRuns_FindIndex(nameOrIndex)) < 0) {
 		int matches = 0;
 		int len = strlen(nameOrIndex);
 		for (unsigned int i = 0; i < HiRunsState.count; i++) {
@@ -371,7 +372,7 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 			Disp(ent, "^3Multiple runs match that name:");
 			for (unsigned int i = 0; i < HiRunsState.count; i++) {
 				if (Q_stricmpn(nameOrIndex, HiRunsState.runs[i].name, len) == 0) {
-					Disp(ent, va("^2%i^3: ^7%s", i + 1, HiRunsState.runs[i].name));
+					Disp(ent, "^2%i^3: ^7%s", i + 1, HiRunsState.runs[i].name);
 				}
 			}
 			return;
@@ -385,13 +386,25 @@ void HiRuns_Show(gentity_t *ent, const char *nameOrIndex) {
 
 	LmdHiRun_t *run = HiRuns_GetRun(runIndex);
 	HiRuns_BuildDisplay(run, msg, sizeof(msg));
-	Disp(ent, msg);
+	Disp(ent, "%s", msg);
+}
+
+// Panel registration and HUD resets can happen after the shared timer starts.
+void HiRuns_SyncTimer(gentity_t *player) {
+	if (!Lmd_HasPanel(player) || !player->client->Lmd.hiRuns.running) return;
+	LmdHiRun_t *run = HiRuns_GetRun(HiRuns_GetClientRunIndex(player->client));
+	if (!run || !run->active || !HiRuns_IsParticipant(run, player->s.number)) return;
+	trap_SendServerCommand(player->s.number, va("lmdpanel start %d %d", run->startTime,
+		run->entryCount ? run->entries[0].durationMs : 0));
 }
 
 void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount) {
 	if (!player || !player->client || !runName || !runName[0]) {
 		return;
 	}
+
+	if (player->client->ps.pm_type == PM_DEAD || (player->s.eFlags & EF_DEAD))
+		return;
 
 	if (requiredCount < 1) {
 		requiredCount = 1;
@@ -449,7 +462,8 @@ void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount
 			ent->client->Lmd.hiRuns.running = qtrue;
 			ent->client->Lmd.hiRuns.pendingStop = qfalse;
 			run->stopRequested[clientNum] = qfalse;
-			Disp(ent, "^5Run started: ^3%s", run->name);
+			HiRuns_SyncTimer(ent);
+            Disp(ent, "^5Run started: ^3%s", run->name);
 		}
 	} else {
 		Disp(player, "^3Waiting for ^2%i^3 more player%s to start.",
@@ -458,10 +472,15 @@ void HiRuns_TimerStart(gentity_t *player, const char *runName, int requiredCount
 	}
 }
 
+static qboolean HiRuns_TryFinish(LmdHiRun_t *run);
+
 void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 	if (!player || !player->client || !runName || !runName[0]) {
 		return;
 	}
+
+	if (Rescue_Pending(player->s.number) || player->client->ps.pm_type == PM_DEAD)
+		return;
 
 	int runIndex = HiRuns_FindIndex(runName);
 	LmdHiRun_t *run = HiRuns_GetRun(runIndex);
@@ -491,6 +510,11 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 		return;
 	}
 
+	// A zero-time result cannot enter the leaderboard. Keep the timer running.
+	if (level.time <= run->startTime) {
+		Disp(player, "^3Timer just started. Trigger the finish again.");
+		return;
+	}
 	run->stopRequested[player->s.number] = qtrue;
 	player->client->Lmd.hiRuns.pendingStop = qtrue;
 
@@ -499,6 +523,17 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 		return;
 	}
 
+	if (!HiRuns_TryFinish(run))
+		Disp(player, "^3Waiting for a teammate to be revived.");
+}
+
+static qboolean HiRuns_TryFinish(LmdHiRun_t *run) {
+	// A runner can go down after marking their finish. Keep their mark, but
+	// hold the shared result until every participant is back on their feet.
+	for (int i = 0; i < run->participantCount; i++) {
+		if (Rescue_Pending(run->participants[i]))
+			return qfalse;
+	}
 	int durationMs = level.time - run->startTime;
 	char playersLabel[LMD_HIRUNS_PLAYERS_LEN];
 	HiRuns_BuildPlayersLabel(run, playersLabel, sizeof(playersLabel));
@@ -517,11 +552,25 @@ void HiRuns_TimerStop(gentity_t *player, const char *runName) {
 		if (!ent->client) {
 			continue;
 		}
-		Disp(ent, va("^5Run finished: ^3%s ^7- ^2%s", run->name, timeBuf));
+		Disp(ent, "^5Run finished: ^3%s ^7- ^2%s", run->name, timeBuf);
+        if (Lmd_HasPanel(ent)) trap_SendServerCommand(clientNum,va("lmdpanel finish %d",durationMs));
+        Ach_Event(ent,"run");
 		HiRuns_ClearClientState(ent->client);
 	}
 
 	HiRuns_ResetRunState(run);
+	return qtrue;
+}
+
+void HiRuns_PlayerRevived(gentity_t *player) {
+	if (!player || !player->client || !player->client->Lmd.hiRuns.running)
+		return;
+	LmdHiRun_t *run = HiRuns_GetRun(HiRuns_GetClientRunIndex(player->client));
+	if (!run || !run->active || !HiRuns_IsParticipant(run, player->s.number))
+		return;
+	if (HiRuns_AllStopped(run) && HiRuns_TryFinish(run))
+		return;
+	HiRuns_SyncTimer(player);
 }
 
 static void HiRuns_TerminalCleanup(gentity_t *ent) {
@@ -573,6 +622,26 @@ void HiRuns_ShowTerminal(gentity_t *player, const char *runName) {
 	if (player->client->Lmd.lmdMenu.entityNum != 0)
 		lmd_menu_exit(player);
 	lmd_menu_enter(player, menu);
+}
+
+void HiRuns_PlayerDied(gentity_t *player) {
+	if (!player || !player->client || player->s.number < 0 || player->s.number >= MAX_CLIENTS)
+		return;
+
+	LmdHiRun_t *run = HiRuns_GetRun(HiRuns_GetClientRunIndex(player->client));
+	if (!run || !HiRuns_IsParticipant(run, player->s.number))
+		return;
+
+	if (run->active) {
+		if (Rescue_Pending(player->s.number))
+			return;
+		// Everyone shares the attempt, even after marking an individual finish.
+		HiRuns_AbortRun(run, "^3Run canceled: a participant died.");
+	} else {
+		HiRuns_RemoveParticipant(run, player->s.number);
+		HiRuns_ClearClientState(player->client);
+		Disp(player, "^3Removed from the run queue because you died.");
+	}
 }
 
 void HiRuns_ClientDisconnect(gentity_t *player) {

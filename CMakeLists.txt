@@ -78,6 +78,8 @@ game/Lmd_Accounts_CustomSkills.c
 game/Lmd_Accounts_Friends.c
 game/Lmd_Accounts_Property.c
 game/Lmd_Accounts_Stats.c
+game/Lmd_Achievements.c
+game/Lmd_Trade.c
 game/Lmd_Actor_Core.c
 game/Lmd_Actor_Entities.c
 game/Lmd_Admin.c

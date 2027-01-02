@@ -50,12 +50,32 @@ extern profession_t botProf;
 extern profession_t mercProf;
 extern profession_t jediProf;
 
+static void JetTrooper_Spawn(gentity_t *ent) {
+	gclient_t *cl = ent->client;
+	if (g_gameMode.integer & GM_ANY) return;
+	cl->jetTrooper.active = qtrue;
+	cl->ps.trueNonJedi = qtrue;
+	cl->ps.trueJedi = qfalse;
+	cl->pers.maxHealth = cl->ps.stats[STAT_MAX_HEALTH] = 100;
+	cl->ps.stats[STAT_WEAPONS] = (1 << WP_MELEE) | (1 << WP_BRYAR_PISTOL) | (1 << WP_ROCKET_LAUNCHER);
+	cl->ps.stats[STAT_HOLDABLE_ITEMS] &= ~(1 << HI_JETPACK);
+	cl->ps.ammo[AMMO_ROCKETS] = 1;
+}
+
+static profession_t jetTrooperProf = {
+	"Jet Trooper", "jet", {NULL, 0, 0},
+	{"Jet Trooper", "DC-17. Force Heal: jump boost. Force Speed: dash. One rocket every 7 seconds.",
+	 NULL, 0, {0, 0}, {SPT_NOCOST}},
+	JetTrooper_Spawn
+};
+
 profession_t *Professions[] = {
 	&noProf, //none
 	&godProf, //admin
 	&botProf, //bot
 	&jediProf, //jedi
 	&mercProf, //merc
+	&jetTrooperProf,
 };
 
 typedef struct profData_s{
@@ -323,7 +343,7 @@ qboolean PlayerAcc_Prof_CanUseProfession(gentity_t *ent) {
 			}
 		}
 	}
-	else if(prof == PROF_MERC) {
+	else if(prof == PROF_MERC || prof == PROF_JETTROOPER) {
 		//Check if we are not the opposite, since someone with nothing set should become their profession.
 		if(ent->client->ps.trueJedi)
 			return qfalse;
@@ -342,8 +362,11 @@ void Accounts_Prof_SetProfession(Account_t *acc, int value) {
 
 	G_Free(data->data);
 	data->profession = value;
-	data->data = G_Alloc(Professions[value]->data.size);
-	memset(data->data, 0, Professions[value]->data.size);
+	data->data = NULL;
+	if (Professions[value]->data.size) {
+		data->data = G_Alloc(Professions[value]->data.size);
+		memset(data->data, 0, Professions[value]->data.size);
+	}
 	Lmd_Accounts_Modify(acc);
 }
 
@@ -671,7 +694,13 @@ void Cmd_SkillSelect_List(gentity_t *ent, int prof, profSkill_t *parent) {
 			s = "";
 		}
 
-		Disp(ent, va("^%c%-20s %s", c, skill->name, s));
+        if (Lmd_HasPanel(ent))
+            {
+            int current=skill->getValue?skill->getValue(acc,skill):0;
+            trap_SendServerCommand(ent->s.number,va("lmdpanel skill \"%s\" %d %d %d %d",skill->name,current,
+                skill->getValue?skill->levels.max:0,skill->subSkills.count,c=='1'));
+        }
+        Disp(ent, "^%c%-20s %s", c, skill->name, s);
 	}
 
 	if(group) {
@@ -830,7 +859,15 @@ void Cmd_SkillSelect(gentity_t *ent, int prof, profSkill_t *skill, int depth) {
 			level = skill->getValue(acc, skill);
 		}
 
-		Disp(ent, va("^2%s", skill->name));
+        if (Lmd_HasPanel(ent) && depth>0 && skill->getValue && skill->levels.max>skill->levels.min)
+            {
+            int points=Professions_AvailableSkillPoints(acc,prof,skill,NULL);
+            int next=level<skill->levels.max?Professions_SkillCost(skill,level+1)-Professions_SkillCost(skill,level):-1;
+            int refund=skill->levels.canRemove && level>skill->levels.min?
+                Professions_SkillCost(skill,level)-Professions_SkillCost(skill,level-1):-1;
+            trap_SendServerCommand(ent->s.number,va("lmdpanel adjustable %d %d %d %d %d",level,skill->levels.max,points,next,refund));
+        }
+        Disp(ent, "^2%s", skill->name);
 
 		if(skill->subSkills.count > 0) {
 			//Display the help text before the subskill list.

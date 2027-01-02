@@ -169,3 +169,12 @@ void Accounts_Stats_SetStashes(Account_t *acc, int value) {
 	Lmd_Accounts_Modify(acc);
 }
 
+
+void Ach_ImportStats(Account_t *acc,int totals[4]) {
+    for (int i=0;i<Account_GetNumCharacters(acc);i++) {
+        statData_t *d=Lmd_Accounts_GetCharacterCategoryData(Account_GetCharacter(acc,i),AccStatDataIndex);
+        if (!d) continue;
+        int n[]={d->kills,d->duels,d->duelsWon,d->stashes};
+        for (int j=0;j<4;j++) if (n[j]>0) totals[j]+=min(n[j],100000000);
+    }
+}
