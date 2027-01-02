@@ -414,6 +414,7 @@ static void TargetWeapons_ParseAndGive(gentity_t* activator, const char* input, 
         int weaponID = TargetWeapons_FindID(weaponName);
         if (weaponID != -1)
         {
+            activator->client->Lmd.targetWeaponsUsed = qtrue;
             if (ammoAmount == 0)
             {
                 if (justAllow)

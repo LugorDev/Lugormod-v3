@@ -294,6 +294,12 @@ void SP_control_point (gentity_t *ent); //Lugormod
 extern entityInfo_t control_point_info; //Lugormod
 void SP_misc_camera (gentity_t *ent); //Lugormod
 extern entityInfo_t misc_camera_info;
+static const entityInfoData_t cineFlags[]={{"1","Hold then cut to next camera"},{NULL,NULL}};
+static const entityInfoData_t cineKeys[]={
+    {"targetname","Trigger this point to begin the shot."},{"target","Next lmd_camera targetname."},
+    {"target2","Optional moving look-at targetname."},{"angles","Pitch yaw roll."},
+    {"wait","Seconds to travel or hold, 0.1 to 30. Default 3."},{NULL,NULL}};
+static const entityInfo_t cineInfo={"Per-player cinematic. Release and press Use to skip. Max 16 points, 60 seconds.",cineFlags,cineKeys};
 void SP_info_player_jail (gentity_t *ent); //Lugormod
 extern entityInfo_t info_player_jail_info; //Lugormod
 
@@ -1143,6 +1149,7 @@ spawn_t	spawnInitValues[] = {
 
 	{"misc_turret", SP_misc_turret, Logical_False, &misc_turret_info},
 	{"misc_turretG2", SP_misc_turretG2, Logical_False, &misc_turretG2_info},
+	{"lmd_camera", SP_lmd_camera, Logical_False, &cineInfo},
 	{"misc_camera", SP_misc_camera, Logical_False, &misc_camera_info},//Lugormod
 	{"random_spot", SP_random_spot, Logical_True, &random_spot_info},//Lugormod
 	{"money_dispenser", SP_money_dispenser, Logical_False, &money_dispenser_info},//Lugormod

@@ -228,7 +228,8 @@ void Ach_Register(void) {
 void Ach_Init(void) {
     memset(sessions,0,sizeof(sessions));
     trap_Cvar_Register(&protocol,"lmdAch","1",CVAR_SERVERINFO|CVAR_ROM);
-    static vmCvar_t rescueProtocol;
+    static vmCvar_t rescueProtocol,inspectProtocol;
+    trap_Cvar_Register(&inspectProtocol,"lmdInspect","1",CVAR_SERVERINFO|CVAR_ROM);
     trap_Cvar_Register(&rescueProtocol,"lmdRescueVersion","5",CVAR_SERVERINFO|CVAR_ROM);
     Reload();
 }
@@ -521,6 +522,7 @@ static void List(gentity_t *p,Account_t *a,int page,qboolean recent) {
     Disp(p,va("^3Page %d/%d  ^7/ach list <page> | stats | recent | track <id> | top",page,max(1,pages)));
 }
 gentity_t *ClientFromArg(gentity_t *to,int argNum);
+#include "Lmd_Inspect.inc"
 void Cmd_Achievements(gentity_t *p,int admin) {
     char op[24],arg[64],id[ACH_ID],value[16];
     if (!p || !p->client || module<0) return;
@@ -550,6 +552,12 @@ void Cmd_Achievements(gentity_t *p,int admin) {
     }
     if (s->nextCommand>level.time) return;
     s->nextCommand=level.time+250;
+    if (!admin && !Q_stricmp(op,"inspect")) {
+        if(s->panel && *arg && *id && *value && strlen(arg)<=3 && strlen(id)<=2 && strlen(value)<=9 &&
+           strspn(arg,"0123456789")==strlen(arg) && strspn(id,"0123456789")==strlen(id) &&
+           strspn(value,"0123456789")==strlen(value)) InspectPage(p,atoi(arg),atoi(id),atoi(value));
+        return;
+    }
     if (admin) {
         if (!Q_stricmp(op,"reload")) {
             Reload();

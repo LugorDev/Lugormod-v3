@@ -18,6 +18,7 @@ static int RescueForcedDeadline(const gclient_t *cl){
 typedef struct {
     int diedAt,until,pausedMs,partner,start,holdMs,lastCmd,notice,noticeUntil,lastMode,lastPeer,nextHud,nextPick;
     qboolean consent,drag,pressed,consume,respawnHeld;
+    rescueLoadout_t loadout;
 } rescue_t;
 static rescue_t rescues[MAX_CLIENTS];
 static int nextRescueScan;
@@ -80,6 +81,91 @@ void Rescue_Clear(int i){
     Rescue_Reset(i);
     if(abandoned)HiRuns_PlayerDied(&g_entities[i]);
 }
+static void Rescue_SaveLoadout(rescueLoadout_t *out,const gclient_t *cl){
+    const playerState_t *ps=&cl->ps;
+    out->account=cl->pers.Lmd.account;
+    out->character=cl->pers.Lmd.character;
+    out->team=cl->sess.sessionTeam;
+    out->weapons=cl->Lmd.targetWeaponsUsed;
+    out->powers=cl->Lmd.targetFpUsed;
+    if(out->weapons){
+        out->mask=ps->stats[STAT_WEAPONS];
+        memcpy(out->ammo,ps->ammo,sizeof(out->ammo));
+        out->pickups=cl->Lmd.canPickUpWeapons;
+        out->lockSaber=cl->Lmd.lockSaber;
+        out->weapon=ps->weapon;
+        out->stance=ps->fd.saberAnimLevel;
+        out->base=ps->fd.saberAnimLevelBase;
+        out->draw=ps->fd.saberDrawAnimLevel;
+        out->sessionStyle=cl->sess.saberLevel;
+        out->holstered=ps->saberHolstered;
+    }
+    if(out->powers){
+        out->known=ps->fd.forcePowersKnown;
+        memcpy(out->levels,ps->fd.forcePowerLevel,sizeof(out->levels));
+        // Enlightenment temporarily replaces levels and grants extra known powers.
+        if(ps->fd.forceUsingAdded){
+            memcpy(out->levels,ps->fd.forcePowerBaseLevel,sizeof(out->levels));
+            for(int i=0;i<NUM_FORCE_POWERS;i++){
+                if(!out->levels[i])out->known&=~(1<<i);
+            }
+        }
+        // Re-evaluate the current jump restriction at the rescue location.
+        if(cl->Lmd.backupJumpLevel)out->levels[FP_LEVITATION]=cl->Lmd.backupJumpLevel;
+        out->selected=ps->fd.forcePowerSelected;
+        out->regen=cl->Lmd.customForceRegenSpeedMultiplier;
+    }
+}
+
+// Consume before spawn clears this slot. A blocked rescue never reaches this point.
+rescueLoadout_t Rescue_TakeLoadout(gentity_t *body){
+    int i=body->s.number;
+    rescueLoadout_t empty={0};
+    if(!Rescue_Pending(i))return empty;
+    rescueLoadout_t saved=rescues[i].loadout;
+    Rescue_Reset(i);
+    const gclient_t *cl=body->client;
+    if(saved.account!=cl->pers.Lmd.account || saved.character!=cl->pers.Lmd.character ||
+       saved.team!=cl->sess.sessionTeam)return empty;
+    return saved;
+}
+
+void Rescue_ApplyLoadout(gentity_t *body,const rescueLoadout_t *saved){
+    gclient_t *cl=body->client;
+    playerState_t *ps=&cl->ps;
+    if(saved->weapons){
+        cl->Lmd.targetWeaponsUsed=qtrue;
+        cl->Lmd.canPickUpWeapons=saved->pickups;
+        cl->Lmd.lockSaber=saved->lockSaber;
+        ps->stats[STAT_WEAPONS]=saved->mask;
+        memcpy(ps->ammo,saved->ammo,sizeof(saved->ammo));
+        int weapon=saved->weapon;
+        if(weapon<=WP_NONE || weapon>=WP_NUM_WEAPONS || !(saved->mask&(1<<weapon))){
+            weapon=WP_NONE;
+            for(int w=1;w<WP_NUM_WEAPONS;w++){
+                if(saved->mask&(1<<w)){weapon=w;break;}
+            }
+        }
+        body->s.weapon=ps->weapon=cl->pers.cmd.weapon=weapon;
+        ps->weaponstate=WEAPON_READY;
+        ps->weaponTime=0;
+        ps->fd.saberAnimLevel=saved->stance;
+        ps->fd.saberAnimLevelBase=saved->base;
+        ps->fd.saberDrawAnimLevel=saved->draw;
+        cl->sess.saberLevel=saved->sessionStyle;
+        cl->saberCycleQueue=0;
+        ps->saberHolstered=saved->holstered;
+    }
+    if(saved->powers){
+        cl->Lmd.targetFpUsed=qtrue;
+        cl->Lmd.customForceRegenSpeedMultiplier=saved->regen;
+        ps->fd.forcePowersKnown=saved->known;
+        memcpy(ps->fd.forcePowerLevel,saved->levels,sizeof(saved->levels));
+        ps->fd.forceUsingAdded=0;
+        memcpy(ps->fd.forcePowerBaseLevel,saved->levels,sizeof(saved->levels));
+        ps->fd.forcePowerSelected=saved->selected;
+    }
+}
 void Rescue_Death(gentity_t *p,int mod){
     int i=p->s.number;
     if(i<0 || i>=MAX_CLIENTS)return;
@@ -88,6 +174,7 @@ void Rescue_Death(gentity_t *p,int mod){
        mod==MOD_TRIGGER_HURT || mod==MOD_LAVA || mod==MOD_SLIME || mod==MOD_WATER ||
        mod==MOD_FALLING || p->client->noCorpse)return;
     rescue_t *s=&rescues[i];
+    Rescue_SaveLoadout(&s->loadout,p->client);
     s->diedAt=level.time;
     int window=RescueDuration(lmd_rescueTime.value,60000);
     s->until=level.time>2147483647-window?2147483647:level.time+window;
@@ -316,7 +403,6 @@ static void RescueUpdate(int i){
         RescueRelease(i);RescueNotice(i,R_BLOCK);return;
     }
     // Only an in-place revival may carry an active attempt into the new life.
-    Rescue_Reset(j);
     ClientRevive(body,pos);
     if(body->health<=0){
         HiRuns_PlayerDied(body);

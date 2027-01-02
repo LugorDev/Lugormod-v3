@@ -707,6 +707,8 @@ void TossClientItems( gentity_t *self ) {
 	//RoboPhred: mercs no longer drop weapons
 	if(!(PlayerAcc_Prof_GetProfession(self) == PROF_MERC)
 		&& !(gameMode(GM_ANY)) &&
+        // A rescued quest weapon cannot also become a pickup.
+        !(self->client->Lmd.targetWeaponsUsed && Rescue_Pending(self->s.number)) &&
 		weapon > WP_BRYAR_PISTOL && 
 		weapon != WP_EMPLACED_GUN &&
 		weapon != WP_TURRET &&

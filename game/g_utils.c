@@ -999,6 +999,7 @@ void G_FreeEntity( gentity_t *ed ) {
 		return;
 
 	//RoboPhred
+	if(ed->NPC)Mind_FreeNPC(ed->s.number);
 	if(ed->freeEntity)
 		ed->freeEntity(ed);
 

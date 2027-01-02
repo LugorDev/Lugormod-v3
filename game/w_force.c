@@ -5335,7 +5335,7 @@ static void WP_ForcePowerRun( gentity_t *self, forcePowers_t forcePower, usercmd
 		}
 		else
 		{
-			WP_UpdateMindtrickEnts(self);
+			if(!Mind_Driving(self->s.number))WP_UpdateMindtrickEnts(self);
 		}
 		break;
 	case FP_SABER_OFFENSE:

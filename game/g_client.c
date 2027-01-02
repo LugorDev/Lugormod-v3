@@ -4396,6 +4396,9 @@ void ClientRevive(gentity_t *ent,vec3_t pos) {
 }
 static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
 	unsigned int missionFlags=ent->client->Lmd.playerFlags;
+    rescueLoadout_t saved={0};
+    if(rescuePos)saved=Rescue_TakeLoadout(ent);
+    qboolean questRescue=saved.weapons || saved.powers;
 	int					index;
 	vec3_t				spawn_origin, spawn_angles;
 	gclient_t			*client;
@@ -4411,6 +4414,7 @@ static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
 	client = ent->client;
 	if (index >= 0 && index < MAX_CLIENTS) {
 		ent->s.number = index;
+		Cine_Stop(index);
 		Rescue_Clear(index);
 		SSkills_Reset(ent, qfalse);
 	}
@@ -4419,7 +4423,7 @@ static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
 
 	//first we want the userinfo so we can see if we should update this client's saber -rww
 	trap_GetUserinfo( index, userinfo, sizeof(userinfo));
-	for(i = 0; i < MAX_SABERS; i++) {
+	for(i = 0; !saved.lockSaber && i < MAX_SABERS; i++) {
 		saber = ent->client->sess.saberType[i];
 
 		value = Info_ValueForKey (userinfo, va("saber%i", i+1));
@@ -4678,7 +4682,13 @@ static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
 	if(client->sess.sessionTeam != TEAM_SPECTATOR)
 		client->sess.spectatorState = SPECTATOR_NOT;
 
-	// run a client frame to drop exactly to the floor,
+	// Apply perks first so they cannot overwrite map restrictions on the first frame.
+    if(questRescue){
+        if(g_gametype.integer==GT_FFA)SSkills_Spawn(ent);
+        Rescue_ApplyLoadout(ent,&saved);
+    }
+
+    // run a client frame to drop exactly to the floor,
 	// initialize animations and other things
 	client->ps.commandTime = level.time - 100;
 	ent->client->pers.cmd.serverTime = level.time;
@@ -4698,11 +4708,11 @@ static void ClientSpawnAt(gentity_t *ent,const float *rescuePos) {
 	}
 
 	//Lugormod
-	if ( g_gametype.integer == GT_FFA )
+	if ( !saved.weapons && g_gametype.integer == GT_FFA )
 		ent->client->ps.saberHolstered = 2;
 
 	// run the presend to set anything else
-	if (g_gametype.integer == GT_FFA) SSkills_Spawn(ent);
+	if (!questRescue && g_gametype.integer == GT_FFA) SSkills_Spawn(ent);
 	ClientEndFrame( ent );
 
 	// clear entity state values
@@ -4761,6 +4771,7 @@ void ClientDisconnect( int clientNum ) {
 	Confirm_Clear(ent);
 	Interact_Clear(ent);
 	HiRuns_ClientDisconnect(ent);
+	Cine_Stop(clientNum);
 	Rescue_Clear(clientNum);
 	extern void Editor_Disconnect(int slot);
 	Editor_Disconnect(clientNum);

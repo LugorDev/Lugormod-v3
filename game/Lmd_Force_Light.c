@@ -166,12 +166,19 @@ qboolean ForceTelepathyCheckDirectNPCTarget( gentity_t *self, trace_t *tr, qbool
 	if ( traceEnt->s.number < MAX_CLIENTS )
 		return qfalse;
 
-	if ( targetLive && traceEnt->NPC ){ //hit an organic non-player
+	if (targetLive && traceEnt->NPC && (traceEnt->r.svFlags & SVF_NOTSINGLECLIENT) &&
+        Mind_Driving(traceEnt->r.singleClient))return qtrue;
+    if ( targetLive && traceEnt->NPC ){ //hit an organic non-player
 		vec3_t	eyeDir;
 		if ( G_ActivateBehavior( traceEnt, BSET_MINDTRICK ) ){ //activated a script on him
 			//FIXME: do the visual sparkles effect on their heads, still?
 		}
-		else if ( (self->NPC && traceEnt->client->playerTeam != self->client->playerTeam)
+		else if (data->affectnpcjedi && traceEnt->client->playerTeam != self->client->sess.sessionTeam &&
+            self->client->ps.fd.forcePower>=data->forcepower && Mind_Take(self,traceEnt,data->npcduration)){
+            Force_DrainForceEnergy(self,FP_TELEPATHY,data->forcepower);
+            trap_SendServerCommand(self->s.number, "cp \"Mind Trick: control NPC   |   Use to release\"");
+        }
+        else if ( (self->NPC && traceEnt->client->playerTeam != self->client->playerTeam)
 			|| (!self->NPC && traceEnt->client->playerTeam != self->client->sess.sessionTeam) )
 		{//an enemy
 			int override = 0;
@@ -377,6 +384,7 @@ qboolean Force_Telepathy_Start(gentity_t *self, const void *vData) {
 }
 
 void Force_Telepathy_Stop(gentity_t *self, const void *data) {
+    if(Mind_Driving(self->s.number))Cine_Stop(self->s.number);
 	//Ufo:
 	//G_Sound( self, CHAN_AUTO, G_SoundIndex("sound/weapons/force/distractstop.wav") );
 	self->client->ps.fd.forcePowerDuration[FP_TELEPATHY] = level.time + 0;

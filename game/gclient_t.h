@@ -626,6 +626,7 @@ struct gclient_s {
 		int forceCastAnim, forceCastUntil;
 		unsigned int grabbing;
 		qboolean lockSaber;
+		qboolean targetWeaponsUsed;
 		int canPickUpWeapons;
 		float customForceRegenSpeedMultiplier;
 		qboolean targetFpUsed;

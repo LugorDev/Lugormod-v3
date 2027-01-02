@@ -400,6 +400,7 @@ vmCvar_t lmd_allowEmptyHostname;
 vmCvar_t lmd_enableCorpseDrag;
 vmCvar_t lmd_rescue, lmd_rescueTime, lmd_reviveTime;
 #include "Lmd_Rescue.inc"
+#include "Lmd_Cinematic.inc"
 
 vmCvar_t lmd_rewardcr_kill;
 
@@ -1221,7 +1222,7 @@ extern "C" {
 #else
 #	define DLL_EXPORT
 #endif
-DLL_EXPORT int vmMain( int command, int arg0, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6, int arg7, int arg8, int arg9, int arg10, int arg11  ) {
+static int GameDispatch( int command, int arg0, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6, int arg7, int arg8, int arg9, int arg10, int arg11  ) {
 		switch ( command ) {
 	case GAME_INIT:
 #ifdef CRASH_HANDLER
@@ -1432,6 +1433,18 @@ DLL_EXPORT int vmMain( int command, int arg0, int arg1, int arg2, int arg3, int 
 
 		return -1;
 	}
+DLL_EXPORT int vmMain( int command, int arg0, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6, int arg7, int arg8, int arg9, int arg10, int arg11  ) {
+    static int depth;
+    if(!depth++){
+        if(command==GAME_INIT){
+            cineCount=0;
+            memset(cineViews,0,sizeof(cineViews));
+        }else Cine_BeginSimulation();
+    }
+    int result=GameDispatch(command,arg0,arg1,arg2,arg3,arg4,arg5,arg6,arg7,arg8,arg9,arg10,arg11);
+    if(!--depth && command!=GAME_SHUTDOWN)Cine_EndSimulation(command==GAME_RUN_FRAME);
+    return result;
+}
 #ifdef __cplusplus
 	//#ifdef __linux__
 }

@@ -77,15 +77,24 @@ static char lastPrint[MAX_STRING_CHARS + 32];
 #define CHECK(condition) do { checks++; if (!(condition)) { \
   fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
+static int mindHit;
 static qboolean rescueWall,rescueFloor,rescueSnag,doorRider;
 static int QDECL mockEngine(int call, ...) {
     va_list args;
     va_start(args, call);
     switch (call) {
+    case G_GET_CONFIGSTRING: {
+        (void)va_arg(args,int);
+        char *buf=va_arg(args,char *);
+        if(va_arg(args,int)>0)buf[0]=0;
+        break;
+    }
+    case G_SET_CONFIGSTRING: break;
     case G_TRACE: {
         trace_t *tr=va_arg(args,trace_t *);
         memset(tr,0,sizeof(*tr));
         tr->fraction=rescueWall?0:1;
+        if(mindHit){tr->entityNum=mindHit;tr->fraction=.3f;}
         if(rescueFloor){
             const float *from=va_arg(args,const float *);
             (void)va_arg(args,const float *);
@@ -580,6 +589,188 @@ static void TestTerminal(gentity_t *p){
     CHECK(!Lmd_TerminalFrame(p) && !(p->flags&FL_GODMODE));
 }
 
+void Use_Target_Weapons(gentity_t *ent,gentity_t *other,gentity_t *activator);
+void ClientSpawn_ResetClient(gentity_t *ent,int index);
+static void testQuestRescue(gentity_t *body,gclient_t *clients){
+    static gentity_t target;
+    gclient_t *prev=level.clients,*cl=body->client;
+    level.clients=clients;
+    target.target2="blaster17";
+    Use_Target_Weapons(&target,NULL,body);
+    CHECK(cl->Lmd.targetWeaponsUsed && cl->ps.weapon==WP_BLASTER);
+    target.target2="push4.pull0";
+    target.modelScale[0]=1.5f;
+    Use_Target_Fp(&target,NULL,body);
+    cl->ps.stats[STAT_WEAPONS]|=1<<WP_SABER;
+    cl->Lmd.lockSaber=qtrue;
+    cl->Lmd.canPickUpWeapons=1<<WP_BLASTER;
+    cl->ps.weapon=WP_SABER;
+    cl->ps.fd.saberAnimLevel=SS_MEDIUM;
+    cl->ps.fd.forcePowerSelected=FP_PUSH;
+    Q_strncpyz(cl->sess.saberType[0],"single_2",sizeof(cl->sess.saberType[0]));
+    Q_strncpyz(cl->sess.saberType[1],"none",sizeof(cl->sess.saberType[1]));
+    Rescue_Death(body,MOD_BLASTER);
+    cl->ps.weapon=WP_NONE;
+    cl->ps.stats[STAT_WEAPONS]=0;
+    rescueLoadout_t saved=Rescue_TakeLoadout(body);
+    CHECK(saved.weapons && saved.powers && !Rescue_Pending(1));
+    ClientSpawn_ResetClient(body,1);
+    memset(&cl->ps.fd,0,sizeof(cl->ps.fd));
+    cl->ps.stats[STAT_HEALTH]=30;
+    cl->ps.stats[STAT_WEAPONS]=1<<WP_ROCKET_LAUNCHER;
+    Rescue_ApplyLoadout(body,&saved);
+    CHECK(cl->ps.stats[STAT_WEAPONS]==((1<<WP_BLASTER)|(1<<WP_SABER)));
+    CHECK(cl->ps.ammo[weaponData[WP_BLASTER].ammoIndex]==17);
+    CHECK(cl->ps.weapon==WP_SABER && body->s.weapon==WP_SABER && cl->ps.fd.saberAnimLevel==SS_MEDIUM);
+    CHECK(cl->Lmd.lockSaber && cl->Lmd.canPickUpWeapons==(1<<WP_BLASTER));
+    CHECK(!strcmp(cl->sess.saberType[0],"single_2") && !strcmp(cl->sess.saberType[1],"none"));
+    CHECK(cl->Lmd.targetFpUsed && cl->Lmd.customForceRegenSpeedMultiplier==1.5f);
+    CHECK(cl->ps.fd.forcePowerLevel[FP_PUSH]==4 && !cl->ps.fd.forcePowerLevel[FP_PULL]);
+    CHECK(cl->ps.fd.forcePowersKnown==(1<<FP_PUSH) && cl->ps.fd.forcePowerSelected==FP_PUSH);
+    CHECK(cl->ps.stats[STAT_HEALTH]==30 && !cl->ps.stats[STAT_ARMOR]);
+    CHECK(!Rescue_TakeLoadout(body).weapons);
+    Rescue_Death(body,MOD_BLASTER);
+    Rescue_Clear(1);
+    CHECK(!Rescue_TakeLoadout(body).powers);
+    Rescue_Death(body,MOD_BLASTER);
+    cl->sess.sessionTeam=TEAM_RED;
+    CHECK(!Rescue_TakeLoadout(body).weapons);
+    memset(cl,0,sizeof(*cl));
+    cl->pers.connected=CON_CONNECTED;
+    cl->bodyGrabIndex=ENTITYNUM_NONE;
+    level.clients=prev;
+}
+
+extern forceTelepathy_t Force_Telepathy_Levels[5];
+qboolean Force_Telepathy_Start(gentity_t *self,const void *data);
+static void testMind(void){
+    static gclient_t cl[3];
+    static gNPC_t ai;
+    int oldMax=level.maxclients,oldNum=level.num_entities,oldTime=level.time;
+    level.maxclients=2;level.num_entities=MAX_CLIENTS+1;level.time=9000;
+    gentity_t *p=g_entities,*n=&p[MAX_CLIENTS];
+    memset(p,0,sizeof(*p)*level.num_entities);
+    for(int i=0;i<3;i++){
+        gentity_t *e=i==2?n:&p[i];
+        e->client=&cl[i];e->s.number=e-p;e->inuse=qtrue;e->health=100;
+        cl[i].pers.connected=CON_CONNECTED;
+        cl[i].ps.stats[STAT_HEALTH]=100;
+        cl[i].ps.fd.forcePowerLevel[FP_TELEPATHY]=3;
+        cl[i].ps.fd.forcePower=100;
+        cl[i].ps.weapon=WP_SABER;
+    }
+    n->s.eType=ET_NPC;n->NPC=&ai;
+    cl[2].playerTeam=NPCTEAM_ENEMY;
+    cl[2].NPC_class=CLASS_STORMTROOPER;
+    n->s.weapon=cl[2].ps.weapon=WP_BLASTER;
+    cl[2].ps.origin[0]=100;cl[2].ps.viewheight=22;
+    ai.scriptFlags=SCF_NO_MIND_TRICK;
+    CHECK(!Mind_Take(p,n,15000));
+    ai.scriptFlags=0;
+    cl[0].ps.fd.forcePowerLevel[FP_TELEPATHY]=2;
+    CHECK(!Mind_Take(p,n,15000));
+    cl[0].ps.fd.forcePowerLevel[FP_TELEPATHY]=3;
+    mindHit=MAX_CLIENTS;
+    CHECK(Force_Telepathy_Start(p,&Force_Telepathy_Levels[2]));
+    mindHit=0;
+    CHECK(Mind_Driving(0) && !Mind_Take(p+1,n,15000));
+    CHECK(cl[0].ps.fd.forcePower==80 && !ai.charmedTime);
+    cl[0].ps.fd.forcePowersActive|=1<<FP_TELEPATHY;
+    usercmd_t drive, *cmd=&cl[0].pers.cmd;
+    cmd->angles[YAW]=ANGLE2SHORT(45);cmd->forwardmove=127;
+    cmd->buttons=BUTTON_ATTACK|BUTTON_FORCEPOWER;
+    Cine_Input(p);
+    CHECK(!cmd->buttons && !cmd->forwardmove);
+    CHECK(Mind_NPCCommand(n,&drive));
+    CHECK(drive.forwardmove==127 && drive.buttons==BUTTON_ATTACK && drive.weapon==WP_BLASTER);
+    CHECK(drive.angles[YAW]==ANGLE2SHORT(45));
+    Cine_EndSimulation(qtrue);
+    CHECK(cl[0].ps.origin[0]==100 && cl[0].ps.origin[2]==22);
+    Cine_BeginSimulation();
+    level.time+=300;
+    CHECK(Mind_NPCCommand(n,&drive) && !drive.buttons && !drive.forwardmove);
+    cmd->buttons=BUTTON_USE;Cine_Input(p);
+    CHECK(!Mind_Driving(0) && !(n->r.svFlags&SVF_NOTSINGLECLIENT) && !Mind_NPCCommand(n,&drive));
+    CHECK(cl[0].ps.origin[0]==0 && cl[0].ps.weapon==WP_SABER);
+    for(int j=0;j<4;j++){
+        CHECK(Mind_Take(p,n,15000));
+        cl[0].ps.fd.forcePowersActive|=1<<FP_TELEPATHY;
+        if(!j)level.time+=15000;
+        if(j==1)cl[0].ps.damageEvent++;
+        if(j==2)Mind_FreeNPC(n->s.number);
+        if(j==3)n->health=0;
+        Cine_EndSimulation(qtrue);
+        CHECK(!Mind_Driving(0) && !(n->r.svFlags&SVF_NOTSINGLECLIENT));
+        Cine_BeginSimulation();
+    }
+    memset(p,0,sizeof(*p)*level.num_entities);
+    level.maxclients=oldMax;level.num_entities=oldNum;level.time=oldTime;
+}
+
+static void testCinematic(void){
+    static gclient_t cl[2];
+    int oldMax=level.maxclients, oldNum=level.num_entities, oldTime=level.time;
+    level.maxclients=2;level.num_entities=MAX_CLIENTS+3;level.time=1000;
+    gentity_t *p=g_entities,*a=p+MAX_CLIENTS,*b=a+1,*focus=b+1;
+    memset(p,0,sizeof(*p)*level.num_entities);
+    for(int i=0;i<level.num_entities;i++)p[i].s.number=i;
+    for(int i=0;i<2;i++){
+        p[i].client=&cl[i];p[i].inuse=qtrue;p[i].health=100;
+        cl[i].pers.connected=CON_CONNECTED;
+        cl[i].ps.weapon=WP_SABER;
+        cl[i].ps.stats[STAT_WEAPONS]=1<<WP_SABER;
+        cl[i].ps.origin[0]=77+i;cl[i].ps.viewangles[1]=15;
+    }
+    a->inuse=b->inuse=focus->inuse=qtrue;
+    a->targetname="start";a->target=b->targetname="end";
+    a->wait=b->wait=1; a->s.angles[1]=350;b->s.angles[1]=10;
+    VectorSet(a->s.origin,100,10,5);VectorSet(b->s.origin,300,10,5);
+    SP_lmd_camera(a);SP_lmd_camera(b);
+    a->use(a,NULL,p); a->use(a,NULL,p+1);
+    level.time=1500;Cine_EndSimulation(qtrue);
+    CHECK((cl[0].ps.pm_flags&PMF_FOLLOW) && cl[0].ps.origin[0]==200 && cl[1].ps.origin[0]==200);
+    CHECK(fabs(AngleNormalize180(cl[0].ps.viewangles[1]))<0.1);
+    CHECK(cl[0].ps.pm_type==PM_SPECTATOR && (cl[0].ps.eFlags&EF_NODRAW));
+    CHECK(!(p->s.eFlags&EF_NODRAW) && cl[0].sess.sessionTeam==TEAM_FREE);
+    playerState_t projected=cl[0].ps;
+    entityState_t predicted={0};
+    BG_PlayerStateToEntityState(&projected,&predicted,qfalse);
+    CHECK(predicted.eType==ET_INVISIBLE && (predicted.eFlags&EF_NODRAW));
+    Cine_BeginSimulation();
+    CHECK(cl[0].ps.origin[0]==77 && cl[0].ps.weapon==WP_SABER && cl[0].ps.viewangles[1]==15);
+    CHECK(cl[0].ps.pm_type==PM_NORMAL && !(cl[0].ps.eFlags&EF_NODRAW));
+    usercmd_t *cmd=&cl[0].pers.cmd;
+    cmd->buttons=BUTTON_ATTACK|BUTTON_USE;cmd->forwardmove=127;cmd->angles[1]=14000;
+    Cine_Input(p);
+    CHECK(!cmd->buttons && !cmd->forwardmove && cmd->angles[1]+cl[0].ps.delta_angles[1]==ANGLE2SHORT(15));
+    Cine_EndSimulation(qfalse);
+    CHECK(cl[0].ps.pm_flags&PMF_FOLLOW);
+    Cine_BeginSimulation();Cine_Input(p);cmd->buttons=BUTTON_USE;Cine_Input(p);
+    Cine_EndSimulation(qfalse);
+    CHECK(!(cl[0].ps.pm_flags&PMF_FOLLOW) && cl[0].ps.origin[0]==77 && cl[1].ps.origin[0]==200);
+    CHECK(cl[0].ps.pm_type==PM_NORMAL && !(cl[0].ps.eFlags&EF_NODRAW));
+    CHECK(cl[1].ps.pm_type==PM_SPECTATOR && (cl[1].ps.eFlags&EF_NODRAW));
+    Cine_BeginSimulation();level.time=3000;Cine_EndSimulation(qtrue);
+    CHECK(!(cl[1].ps.pm_flags&PMF_FOLLOW) && cl[1].ps.origin[0]==78);
+    Cine_BeginSimulation();
+    a->spawnflags=1;a->target2=focus->targetname="eye";
+    VectorSet(focus->r.currentOrigin,100,100,5);
+    a->use(a,NULL,p);level.time+=500;Cine_EndSimulation(qtrue);
+    CHECK(cl[0].ps.origin[0]==100 && fabs(cl[0].ps.viewangles[1]-90)<.1);
+    Cine_BeginSimulation();VectorSet(focus->r.currentOrigin,200,10,5);
+    Cine_EndSimulation(qtrue);CHECK(fabs(cl[0].ps.viewangles[1])<.1);
+    Cine_BeginSimulation();level.time+=500;Cine_EndSimulation(qtrue);
+    CHECK(cl[0].ps.origin[0]==300);
+    Cine_BeginSimulation();cl[0].ps.damageEvent++;Cine_EndSimulation(qtrue);
+    CHECK(!(cl[0].ps.pm_flags&PMF_FOLLOW));
+    Cine_BeginSimulation();b->target="start";a->use(a,NULL,p);Cine_EndSimulation(qtrue);
+    CHECK(!(cl[0].ps.pm_flags&PMF_FOLLOW));
+    Cine_BeginSimulation();b->target=NULL;a->use(a,NULL,p);Cine_Stop(0);Cine_EndSimulation(qtrue);
+    CHECK(!(cl[0].ps.pm_flags&PMF_FOLLOW));
+    memset(p,0,sizeof(*p)*level.num_entities);
+    level.maxclients=oldMax;level.num_entities=oldNum;level.time=oldTime;
+}
+
 static void testRescue(void) {
     extern vmCvar_t lmd_rescue,lmd_rescueTime,lmd_reviveTime;
     static gclient_t cl[3];
@@ -600,6 +791,8 @@ static void testRescue(void) {
     VectorSet(cl[1].ps.origin,55,0,0);
     usercmd_t cmd={0};
     lmd_rescue.integer=1;
+    testQuestRescue(body,cl);
+    VectorSet(cl[1].ps.origin,55,0,0);
     Rescue_Death(body,MOD_BLASTER);
     cmd.buttons=BUTTON_USE;Rescue_Input(med,&cmd);
     CHECK(!Rescue_Busy(0) && (cmd.buttons&BUTTON_USE));
@@ -1402,6 +1595,37 @@ int main(void) {
     memset(commandArgs,0,sizeof(commandArgs));
     commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
     Cmd_Achievements(a,0);
+    // Inspection stays read-only and returns only the target's public awards.
+    level.time+=1300;
+    panelLog[0]=0;
+    commandArgs[1]="inspect";commandArgs[2]="0";commandArgs[3]="0";commandArgs[4]="27";
+    Cmd_Achievements(a,0);
+    CHECK(strstr(panelLog,"lmdpanel inspect 27 0 ") && strstr(panelLog,"lmdpanel medals 27 0 0 "));
+    CHECK(strstr(panelLog,"Finish line") && !strstr(panelLog,"sys_q_"));
+    const char *awards[]={"kill","saber","melee","rocket","sniper","dark","duel","win","stash","bounty","find","survivor"};
+    for(int k=0;k<ARRAY_LEN(awards);k++)Ach_Event(a,awards[k]);
+    panelLog[0]=0;level.time+=1300;
+    commandArgs[3]="1";commandArgs[4]="28";
+    Cmd_Achievements(b,0); // No panel handshake yet.
+    CHECK(!*panelLog);
+    commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
+    Cmd_Achievements(b,0);
+    commandArgs[1]="inspect";commandArgs[2]="0";commandArgs[3]="1";
+    level.time+=1300;Cmd_Achievements(b,0);
+    CHECK(strstr(panelLog,"lmdpanel medals 28 0 0 ") && !strstr(panelLog,"Against the odds"));
+    panelLog[0]=0;level.time+=1300;commandArgs[3]="0";Cmd_Achievements(b,0);
+    CHECK(strstr(panelLog,"lmdpanel medals 28 0 6 ") && !strstr(panelLog,"Against the odds"));
+    commandArgs[4]="27";
+    panelLog[0]=0;level.time+=1300;
+    commandArgs[2]="-1";Cmd_Achievements(a,0);
+    CHECK(!*panelLog);
+    level.time+=1300;commandArgs[2]="0";commandArgs[3]="99";Cmd_Achievements(a,0);
+    CHECK(!*panelLog);
+    level.time+=1300;commandArgs[2]="1";commandArgs[3]="0";b->r.svFlags|=SVF_BOT;Cmd_Achievements(a,0);
+    CHECK(strstr(panelLog,"lmdpanel inspect 27 1 -1") && !strstr(panelLog,"medals"));
+    b->r.svFlags&=~SVF_BOT;
+    memset(commandArgs,0,sizeof(commandArgs));
+    commandArgs[1]="hello";commandArgs[2]="1";commandArgs[3]="panel1";
     // Check delivery per recipient, including when slot zero joins last.
     Cmd_Achievements(b,0);
     for(int order=0;order<2;order++){
@@ -1578,6 +1802,8 @@ int main(void) {
     for(int i=40;i<=42;i++) removeSpawnstring(g_entities[i].Lmd.spawnData);
     g_entities[0].client=g_entities[1].client=NULL;
 
+    testMind();
+    testCinematic();
     testRescue();
     printf("Passed %d checks.\n", checks);
     return 0;
